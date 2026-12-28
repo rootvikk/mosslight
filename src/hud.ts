@@ -1,5 +1,12 @@
 import type { TimeLighting, TimePhase } from './timecycle.ts';
 
+export interface TimeCapsuleHudOptions {
+  parent?: HTMLElement;
+  onDoubleTap?: () => void;
+}
+
+const DOUBLE_TAP_MS = 340;
+
 /**
  * Top-center HUD capsule that displays the active time phase and a depleting
  * inner fill bar representing the remaining duration of that phase.
@@ -10,8 +17,14 @@ export class TimeCapsuleHud {
   private readonly label: HTMLSpanElement;
   private currentPhase: TimePhase | null = null;
   private lastFillPercent = '';
+  private lastTapAt = 0;
 
-  constructor(parent: HTMLElement = document.body) {
+  constructor(parentOrOptions?: HTMLElement | TimeCapsuleHudOptions) {
+    const isOptions =
+      parentOrOptions !== undefined && !(parentOrOptions instanceof HTMLElement);
+    const parent = (isOptions ? parentOrOptions.parent : parentOrOptions) ?? document.body;
+    const onDoubleTap = isOptions ? parentOrOptions.onDoubleTap : undefined;
+
     this.root = document.createElement('div');
     this.root.className = 'time-capsule';
     this.root.setAttribute('aria-live', 'polite');
@@ -27,6 +40,24 @@ export class TimeCapsuleHud {
 
     track.append(this.fill, this.label);
     this.root.appendChild(track);
+
+    if (onDoubleTap) {
+      this.root.addEventListener('pointerdown', (e) => {
+        e.stopPropagation();
+      });
+      this.root.addEventListener('pointerup', (e) => {
+        e.stopPropagation();
+        if (!e.isPrimary) return;
+        const now = performance.now();
+        if (this.lastTapAt > 0 && now - this.lastTapAt <= DOUBLE_TAP_MS) {
+          this.lastTapAt = 0;
+          onDoubleTap();
+        } else {
+          this.lastTapAt = now;
+        }
+      });
+    }
+
     parent.appendChild(this.root);
   }
 

@@ -38,6 +38,26 @@ const DEFAULT_AVATARS: AvatarOption[] = [
     label: 'Meadow Bunny',
     portraitUrl: new URL('../assets/main-character/main-character.png', import.meta.url).href,
   },
+  {
+    id: 'red-panda',
+    label: 'Red Panda',
+    portraitUrl: new URL('../assets/avatars/red-panda/portrait.png', import.meta.url).href,
+  },
+  {
+    id: 'little-owl',
+    label: 'Little Owl',
+    portraitUrl: new URL('../assets/avatars/little-owl/portrait.png', import.meta.url).href,
+  },
+  {
+    id: 'cozy-fox',
+    label: 'Cozy Fox',
+    portraitUrl: new URL('../assets/avatars/cozy-fox/portrait.png', import.meta.url).href,
+  },
+  {
+    id: 'cozy-frog',
+    label: 'Cozy Frog',
+    portraitUrl: new URL('../assets/avatars/cozy-frog/portrait.png', import.meta.url).href,
+  },
 ];
 
 function createArrowSvg(direction: 'prev' | 'next'): SVGSVGElement {
@@ -175,10 +195,6 @@ export class MainMenu {
     const count = this.avatars.length;
     this.selectedIndex = (this.selectedIndex + delta + count) % count;
     this.renderAvatar();
-    this.card.classList.remove('is-pulsing');
-    // Force reflow so rapid clicks replay the subtle card feedback.
-    void this.card.offsetWidth;
-    this.card.classList.add('is-pulsing');
   }
 
   private renderAvatar(): void {
@@ -283,8 +299,10 @@ const VOLUME_ROWS: ReadonlyArray<{ bus: 'master' | 'music' | 'ambience' | 'sfx';
   { bus: 'sfx', label: 'SFX' },
 ];
 
-const CONTROLS_GUIDE: ReadonlyArray<{ key: string; desc: string }> = [
-  { key: 'WASD / Arrows / Joystick', desc: 'Move' },
+type ControlGuideItem = Readonly<{ key: string; desc: string }>;
+
+const DESKTOP_CONTROLS_GUIDE: ReadonlyArray<ControlGuideItem> = [
+  { key: 'WASD / Arrows', desc: 'Move' },
   { key: 'Space', desc: 'Hop' },
   { key: 'E', desc: 'Wave' },
   { key: 'C', desc: 'Sit / Chill' },
@@ -293,6 +311,20 @@ const CONTROLS_GUIDE: ReadonlyArray<{ key: string; desc: string }> = [
   { key: 'Click / Drag', desc: 'Interact / Pan' },
   { key: 'Scroll', desc: 'Zoom' },
 ];
+
+const MOBILE_CONTROLS_GUIDE: ReadonlyArray<ControlGuideItem> = [
+  { key: 'Double-tap Time Capsule', desc: 'Change Time' },
+  { key: 'Tap', desc: 'Interact with environment' },
+  { key: 'Drag', desc: 'look around / Pan'},
+  { key: 'Pinch', desc: 'Zoom' },
+];
+
+function detectInitialTouchMode(): boolean {
+  return (
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+    (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
+  );
+}
 
 /**
  * Fullscreen settings overlay matching the Creaturekind/Mosslight Figma Settings (`57:21`).
@@ -303,6 +335,9 @@ export class SettingsMenu {
   private readonly muteToggle: HTMLButtonElement;
   private readonly timePauseToggle: HTMLButtonElement | null = null;
   private readonly sliders = new Map<'master' | 'music' | 'ambience' | 'sfx', HTMLInputElement>();
+  private readonly guideGrid: HTMLDivElement;
+  private touchMode = detectInitialTouchMode();
+  private renderedTouchMode: boolean | null = null;
   private readonly options: SettingsMenuOptions;
 
   constructor(options: SettingsMenuOptions) {
@@ -429,23 +464,43 @@ export class SettingsMenu {
     const guideTitle = document.createElement('div');
     guideTitle.className = 'settings-menu__guide-title';
     guideTitle.textContent = 'Controls';
-    const guideGrid = document.createElement('div');
-    guideGrid.className = 'settings-menu__guide-grid';
-    for (const item of CONTROLS_GUIDE) {
+    this.guideGrid = document.createElement('div');
+    this.guideGrid.className = 'settings-menu__guide-grid';
+    guide.append(guideTitle, this.guideGrid);
+
+    window.addEventListener(
+      'pointerdown',
+      (e) => {
+        const nextTouch =
+          e.pointerType === 'touch' ? true : e.pointerType === 'mouse' ? false : this.touchMode;
+        if (nextTouch !== this.touchMode) {
+          this.touchMode = nextTouch;
+          this.renderControlsGuide();
+        }
+      },
+      { passive: true }
+    );
+
+    content.append(controls, guide, backBtn);
+    this.root.appendChild(content);
+    parent.appendChild(this.root);
+    this.sync();
+  }
+
+  private renderControlsGuide(): void {
+    if (this.renderedTouchMode === this.touchMode) return;
+    this.renderedTouchMode = this.touchMode;
+    const items = this.touchMode ? MOBILE_CONTROLS_GUIDE : DESKTOP_CONTROLS_GUIDE;
+    this.guideGrid.replaceChildren();
+    for (const item of items) {
       const keyEl = document.createElement('span');
       keyEl.className = 'settings-menu__guide-key';
       keyEl.textContent = item.key;
       const descEl = document.createElement('span');
       descEl.className = 'settings-menu__guide-desc';
       descEl.textContent = item.desc;
-      guideGrid.append(keyEl, descEl);
+      this.guideGrid.append(keyEl, descEl);
     }
-    guide.append(guideTitle, guideGrid);
-
-    content.append(controls, guide, backBtn);
-    this.root.appendChild(content);
-    parent.appendChild(this.root);
-    this.sync();
   }
 
   sync(): void {
@@ -466,6 +521,8 @@ export class SettingsMenu {
     for (const [bus, slider] of this.sliders) {
       slider.value = String(Math.round(this.options.getVolume(bus) * 100));
     }
+
+    this.renderControlsGuide();
   }
 
   hide(): void {

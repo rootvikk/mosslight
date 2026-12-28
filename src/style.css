@@ -50,7 +50,8 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  pointer-events: none;
+  pointer-events: auto;
+  touch-action: manipulation;
   user-select: none;
   opacity: 0.9;
   z-index: 10;
@@ -60,6 +61,7 @@ html, body {
 .time-capsule.is-hidden {
   opacity: 0;
   visibility: hidden;
+  pointer-events: none;
 }
 
 .time-capsule[data-phase="morning"] {
@@ -191,26 +193,20 @@ html, body {
 
 .main-menu__card {
   width: clamp(168px, 19vw, 200px);
-  aspect-ratio: 3 / 4;
+  height: calc(clamp(168px, 19vw, 200px) * 4 / 3);
+  box-sizing: border-box;
+  overflow: hidden;
   background: #c3cb9e;
   display: grid;
   place-items: center;
   padding: 14px;
 }
 
-.main-menu__card.is-pulsing {
-  animation: main-menu-card-pulse 0.22s ease;
-}
-
-@keyframes main-menu-card-pulse {
-  0% { transform: scale(1); }
-  50% { transform: scale(1.035); }
-  100% { transform: scale(1); }
-}
-
 .main-menu__portrait {
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
   object-fit: contain;
   pointer-events: none;
 }

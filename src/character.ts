@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { Assets, Graphics, Sprite, Texture } from 'pixi.js';
 import { PAL } from './palette.ts';
 import { sampleGust } from './wind.ts';
@@ -37,16 +38,41 @@ const FRAME_NAMES = [
 type FrameName = (typeof FRAME_NAMES)[number];
 export type CharacterFrames = Record<FrameName, Texture>;
 
-const frameUrl = (name: FrameName): string =>
-  new URL(`../assets/main-character/frames/${name}.png`, import.meta.url).href;
+const AVATAR_FRAME_URLS = import.meta.glob<string>(
+  '../assets/{main-character,avatars/*}/frames/*.png',
+  { eager: true, query: '?url', import: 'default' }
+);
 
-export async function loadCharacterFrames(): Promise<CharacterFrames> {
-  const loaded = await Promise.all(FRAME_NAMES.map((n) => Assets.load<Texture>(frameUrl(n))));
-  const out = {} as CharacterFrames;
-  FRAME_NAMES.forEach((name, i) => {
-    out[name] = loaded[i];
+const frameCache = new Map<string, Promise<CharacterFrames>>();
+
+const frameUrl = (avatarId: string, name: FrameName): string => {
+  const key =
+    avatarId === 'main-character'
+      ? `../assets/main-character/frames/${name}.png`
+      : `../assets/avatars/${avatarId}/frames/${name}.png`;
+  const url = AVATAR_FRAME_URLS[key];
+  if (!url) {
+    throw new Error(`Missing character frame asset: ${key}`);
+  }
+  return url;
+};
+
+export function loadCharacterFrames(avatarId = 'main-character'): Promise<CharacterFrames> {
+  const cached = frameCache.get(avatarId);
+  if (cached) return cached;
+
+  const promise = Promise.all(
+    FRAME_NAMES.map((n) => Assets.load<Texture>(frameUrl(avatarId, n)))
+  ).then((loaded) => {
+    const out = {} as CharacterFrames;
+    FRAME_NAMES.forEach((name, i) => {
+      out[name] = loaded[i];
+    });
+    return out;
   });
-  return out;
+
+  frameCache.set(avatarId, promise);
+  return promise;
 }
 
 // Textures are 140x220 (2x). 0.34 gives ~63px character height, matching meadow trees & bushes.
@@ -60,7 +86,7 @@ const HOP_HEIGHT = 18;
 export class Character {
   readonly sprite: Sprite;
   readonly shadow: Graphics;
-  private readonly frames: CharacterFrames;
+  private frames: CharacterFrames;
 
   x: number;
   y: number;
@@ -98,6 +124,12 @@ export class Character {
     this.sprite.scale.set(BASE_SCALE, BASE_SCALE);
     this.sprite.position.set(startX, startY);
     this.sprite.zIndex = startY;
+  }
+
+  /** Swaps the character's directional sprite frames (e.g. when changing avatar). */
+  setFrames(frames: CharacterFrames): void {
+    this.frames = frames;
+    this.sprite.texture = this.idleTexture();
   }
 
   triggerWave(audio?: CharacterAudioHooks): void {

@@ -69,7 +69,16 @@ async function boot(): Promise<void> {
   const wildlife = new WildlifeSystem(world);
   const moteSystem = new MoteSystem(world);
   const timeCycle = new TimeCycle({ dayDuration: 300, startPhase: 'morning' });
-  const hud = new TimeCapsuleHud();
+  const advanceTimePhase = (): void => {
+    timeCycle.nextPhase();
+    audio.playPhaseChime();
+  };
+  const hud = new TimeCapsuleHud({
+    onDoubleTap: () => {
+      if (mode !== 'playing') return;
+      advanceTimePhase();
+    },
+  });
   hud.setVisible(false);
 
   const input = new Input(canvas);
@@ -149,11 +158,23 @@ async function boot(): Promise<void> {
   });
   settingsHudBtn.setVisible(false);
 
+  let activeAvatarId = 'main-character';
+  let pendingAvatarId: string | null = null;
+
   const menu = new MainMenu({
     onUiClick: () => audio.playUiClick(),
     onStartClick: () => audio.playUiStart(),
-    onStart: () => {
+    onStart: async (avatar) => {
       if (mode === 'playing') return;
+      if (avatar.id === activeAvatarId) {
+        resumeGame();
+        return;
+      }
+      pendingAvatarId = avatar.id;
+      const frames = await loadCharacterFrames(avatar.id);
+      if (pendingAvatarId !== avatar.id) return;
+      activeAvatarId = avatar.id;
+      character.setFrames(frames);
       resumeGame();
     },
   });
@@ -217,8 +238,7 @@ async function boot(): Promise<void> {
     if (mode !== 'playing') return;
     const k = e.key.toLowerCase();
     if (k === 't') {
-      timeCycle.nextPhase();
-      audio.playPhaseChime();
+      advanceTimePhase();
     } else if (k === 'p') {
       timeCycle.togglePause();
     } else if (k === 'e') {

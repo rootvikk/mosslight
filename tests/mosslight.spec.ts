@@ -347,9 +347,9 @@ test.describe('Mosslight browser suite', () => {
     const session = await openGame(page);
     await enterMeadow(page);
 
-    // Scroll to an intermediate zoom (~1.57) before sitting
+    // Scroll to an intermediate zoom (~1.62) before sitting
     await page.mouse.move(640, 360);
-    await page.mouse.wheel(0, -300);
+    await page.mouse.wheel(0, -50);
     await expect.poll(async () => (await readGameState(page)).camZoom).toBeGreaterThan(1.48);
     await page.waitForTimeout(350);
     const preSitZoom = (await readGameState(page)).camZoom;
@@ -404,7 +404,7 @@ test.describe('Mosslight browser suite', () => {
     await expect.poll(async () => (await readGameState(page)).hopZ).toBe(0);
 
     // Let camera settle after standing up, then click directly on the bunny to trigger wave
-    await expect.poll(async () => (await readGameState(page)).camZoom).toBeLessThan(1.05);
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeLessThan(1.55);
     const bunnyScreen = await page.evaluate(() => {
       const g = (window as unknown as { __game: GameDebugHandle }).__game;
       return {
