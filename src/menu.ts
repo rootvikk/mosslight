@@ -102,6 +102,7 @@ function createBrushButton(label: string, onClick: () => void): HTMLButtonElemen
 export interface MainMenuOptions {
   parent?: HTMLElement;
   avatars?: AvatarOption[];
+  initiallyHidden?: boolean;
   onStart: (avatar: AvatarOption) => void;
   onUiClick?: () => void;
   onStartClick?: () => void;
@@ -204,6 +205,9 @@ export class MainMenu {
 
     content.append(avatarRow, avatarMeta, this.startButton);
     this.root.appendChild(content);
+    if (options.initiallyHidden) {
+      this.hide();
+    }
     parent.appendChild(this.root);
 
     this.renderAvatar();
@@ -583,5 +587,61 @@ export class SettingsMenu {
     this.sync();
     this.root.classList.remove('is-hidden');
     this.root.removeAttribute('aria-hidden');
+  }
+}
+
+export interface FullscreenGateOptions {
+  parent?: HTMLElement;
+  onEnterFullscreen: () => Promise<void> | void;
+}
+
+/**
+ * Mobile pre-menu gate displaying a Mosslight-styled circular button to enter
+ * fullscreen before showing the avatar-selection MainMenu.
+ */
+export class FullscreenGate {
+  private readonly root: HTMLDivElement;
+  private readonly button: HTMLButtonElement;
+  private visible = false;
+  private pending = false;
+
+  constructor(options: FullscreenGateOptions) {
+    const parent = options.parent ?? document.body;
+
+    this.root = document.createElement('div');
+    this.root.className = 'fullscreen-gate is-hidden';
+    this.root.setAttribute('role', 'dialog');
+    this.root.setAttribute('aria-modal', 'true');
+    this.root.setAttribute('aria-label', 'Enter Fullscreen');
+    this.root.setAttribute('aria-hidden', 'true');
+
+    this.button = document.createElement('button');
+    this.button.type = 'button';
+    this.button.className = 'fullscreen-gate__circle';
+    this.button.textContent = 'enter fullscreen';
+    this.button.addEventListener('click', () => {
+      if (!this.visible || this.pending) return;
+      this.pending = true;
+      void Promise.resolve(options.onEnterFullscreen()).finally(() => {
+        this.pending = false;
+      });
+    });
+
+    this.root.appendChild(this.button);
+    parent.appendChild(this.root);
+  }
+
+  show(): void {
+    this.visible = true;
+    this.pending = false;
+    this.root.classList.remove('is-hidden');
+    this.root.removeAttribute('aria-hidden');
+  }
+
+  hide(): void {
+    this.visible = false;
+    this.pending = false;
+    this.root.classList.add('is-hidden');
+    this.root.setAttribute('aria-hidden', 'true');
   }
 }

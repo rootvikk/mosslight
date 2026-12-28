@@ -156,7 +156,14 @@ async function waitForFrames(page: Page, count = 2): Promise<void> {
 }
 
 async function enterMeadow(page: Page): Promise<void> {
+  const fullscreenGate = page.locator('.fullscreen-gate');
+  const gateHidden = await fullscreenGate.evaluate((el) => el.classList.contains('is-hidden'));
+  if (!gateHidden) {
+    await fullscreenGate.locator('.fullscreen-gate__circle').click();
+    await expect(fullscreenGate).toHaveClass(/is-hidden/);
+  }
   const mainMenu = page.locator('.main-menu');
+  await expect(mainMenu).not.toHaveClass(/is-hidden/);
   await mainMenu.locator('.main-menu__start').click();
   await expect(mainMenu).toHaveClass(/is-hidden/);
   await expect(mainMenu).toHaveAttribute('aria-hidden', 'true');
@@ -176,6 +183,7 @@ test.describe('Mosslight browser suite', () => {
     expect(box!.height).toBe(720);
 
     const mainMenu = page.getByRole('dialog', { name: 'Main Menu' });
+    await expect(page.locator('.fullscreen-gate')).toHaveClass(/is-hidden/);
     await expect(mainMenu).toBeVisible();
     await expect(mainMenu).not.toHaveClass(/is-hidden/);
     await expect(page.locator('.time-capsule')).toHaveClass(/is-hidden/);
@@ -756,6 +764,31 @@ test.describe('Mosslight mobile touch UI', () => {
 
   test('renders icon-only phase-synced medallions and handles Hop, Wave, and Sit toggle', async ({ page }) => {
     const session = await openGame(page);
+
+    // Mobile landscape starts on the "enter fullscreen" circle gate before showing MainMenu
+    const fullscreenGate = page.locator('.fullscreen-gate');
+    const gateBtn = fullscreenGate.getByRole('button', { name: 'enter fullscreen' });
+    const mainMenu = page.locator('.main-menu');
+    await expect(fullscreenGate).not.toHaveClass(/is-hidden/);
+    await expect(gateBtn).toBeVisible();
+    await expect(mainMenu).toHaveClass(/is-hidden/);
+    await expect(gateBtn).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)');
+
+    await page.evaluate(() => {
+      const w = window as unknown as { __fsCalls?: number };
+      w.__fsCalls = 0;
+      const orig = document.documentElement.requestFullscreen?.bind(document.documentElement);
+      document.documentElement.requestFullscreen = function (opts?: FullscreenOptions) {
+        w.__fsCalls = (w.__fsCalls ?? 0) + 1;
+        return orig ? orig(opts) : Promise.resolve();
+      };
+    });
+    await gateBtn.tap();
+    await expect(fullscreenGate).toHaveClass(/is-hidden/);
+    await expect(mainMenu).not.toHaveClass(/is-hidden/);
+    const gateFsCalls = await page.evaluate(() => (window as unknown as { __fsCalls?: number }).__fsCalls ?? 0);
+    expect(gateFsCalls).toBeGreaterThanOrEqual(1);
+
     await enterMeadow(page);
 
     const touchControls = page.locator('.touch-controls');
@@ -871,6 +904,24 @@ test.describe('Mosslight mobile touch UI', () => {
     const session = await openGame(page);
     const rotateOverlay = page.locator('.rotate-overlay');
     await expect(rotateOverlay).toBeVisible();
+    await expect(rotateOverlay).toContainText('Rotate to landscape');
+    await expect(rotateOverlay).toContainText('Mosslight is made for horizontal play');
+
+    // Tapping the portrait rotate overlay attempts to enter fullscreen
+    await page.evaluate(() => {
+      const w = window as unknown as { __rotateFsCalls?: number };
+      w.__rotateFsCalls = 0;
+      const orig = document.documentElement.requestFullscreen?.bind(document.documentElement);
+      document.documentElement.requestFullscreen = function (opts?: FullscreenOptions) {
+        w.__rotateFsCalls = (w.__rotateFsCalls ?? 0) + 1;
+        return orig ? orig(opts) : Promise.resolve();
+      };
+    });
+    await rotateOverlay.tap();
+    const rotateFsCalls = await page.evaluate(
+      () => (window as unknown as { __rotateFsCalls?: number }).__rotateFsCalls ?? 0
+    );
+    expect(rotateFsCalls).toBeGreaterThanOrEqual(1);
 
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));

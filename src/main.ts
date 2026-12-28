@@ -25,7 +25,7 @@ import {
 import { Character, loadCharacterFrames } from './character.ts';
 import { TimeCycle, type TimeLighting } from './timecycle.ts';
 import { BoatPromptButton, SettingsHudButton, TimeCapsuleHud, TouchControls } from './hud.ts';
-import { MainMenu, PauseMenu, SettingsMenu } from './menu.ts';
+import { FullscreenGate, MainMenu, PauseMenu, SettingsMenu } from './menu.ts';
 import { AudioManager } from './audio.ts';
 import type { Prop, Ripple } from './types.ts';
 
@@ -58,6 +58,14 @@ function isFullscreenActive(): boolean {
   return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
 }
 
+function isStandaloneDisplayMode(): boolean {
+  const nav = navigator as Navigator & { standalone?: boolean };
+  const mqFull = typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: fullscreen)').matches;
+  const mqStandalone =
+    typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches;
+  return Boolean(nav.standalone || mqFull || mqStandalone);
+}
+
 function lockLandscapeOrientation(): void {
   const orientation = screen.orientation as ScreenOrientation & {
     lock?: (orientation: string) => Promise<void>;
@@ -69,27 +77,53 @@ function lockLandscapeOrientation(): void {
   }
 }
 
-function tryEnterMobileFullscreen(): void {
+function tryEnterMobileFullscreen(): Promise<boolean> {
   const el = document.documentElement as HTMLElement & {
     webkitRequestFullscreen?: () => Promise<void> | void;
   };
   if (isFullscreenActive()) {
     lockLandscapeOrientation();
-    return;
+    return Promise.resolve(true);
   }
   try {
     if (typeof el.requestFullscreen === 'function') {
       const res = el.requestFullscreen({ navigationUI: 'hide' });
       if (res && typeof res.then === 'function') {
-        void res.then(lockLandscapeOrientation).catch(() => {});
+        const settled = res
+          .then(() => {
+            lockLandscapeOrientation();
+            return isFullscreenActive();
+          })
+          .catch(() => false);
+        return Promise.race([
+          settled,
+          new Promise<boolean>((resolve) => window.setTimeout(() => resolve(isFullscreenActive()), 450)),
+        ]);
       }
-    } else if (typeof el.webkitRequestFullscreen === 'function') {
-      el.webkitRequestFullscreen();
       lockLandscapeOrientation();
+      return Promise.resolve(isFullscreenActive());
+    }
+    if (typeof el.webkitRequestFullscreen === 'function') {
+      const res = el.webkitRequestFullscreen() as Promise<void> | void;
+      if (res && typeof res.then === 'function') {
+        const settled = res
+          .then(() => {
+            lockLandscapeOrientation();
+            return isFullscreenActive();
+          })
+          .catch(() => false);
+        return Promise.race([
+          settled,
+          new Promise<boolean>((resolve) => window.setTimeout(() => resolve(isFullscreenActive()), 450)),
+        ]);
+      }
+      lockLandscapeOrientation();
+      return Promise.resolve(isFullscreenActive());
     }
   } catch {
     // Ignore when the browser rejects fullscreen (e.g. unsupported or missing gesture)
   }
+  return Promise.resolve(false);
 }
 
 async function boot(): Promise<void> {
@@ -167,6 +201,8 @@ async function boot(): Promise<void> {
 
   const rotateOverlay = document.createElement('div');
   rotateOverlay.className = 'rotate-overlay is-hidden';
+  rotateOverlay.setAttribute('role', 'button');
+  rotateOverlay.setAttribute('tabindex', '0');
   rotateOverlay.setAttribute('aria-live', 'polite');
   rotateOverlay.innerHTML =
     '<div class="rotate-overlay__card">' +
@@ -177,21 +213,53 @@ async function boot(): Promise<void> {
   document.body.appendChild(rotateOverlay);
 
   let portraitBlocked = false;
+  let awaitingFullscreenGate = isMobile && !isFullscreenActive() && !isStandaloneDisplayMode();
+  let mode: GameMode = 'menu';
+  let hudVisible = false;
+  let dismissFullscreenGate: () => void = () => {};
+
   const syncOrientationGuard = (w: number, h: number): void => {
     const nextBlocked = h > w;
     if (nextBlocked === portraitBlocked) return;
+    const enteringLandscape = portraitBlocked && !nextBlocked;
     portraitBlocked = nextBlocked;
     rotateOverlay.classList.toggle('is-hidden', !portraitBlocked);
     rotateOverlay.setAttribute('aria-hidden', String(!portraitBlocked));
     if (portraitBlocked) {
       input.setEnabled(false);
-    } else if (mode === 'playing') {
+      return;
+    }
+    if (mode === 'playing') {
       input.setEnabled(true);
+    }
+    if (isMobile) {
+      if (isFullscreenActive()) {
+        dismissFullscreenGate();
+      } else if (enteringLandscape) {
+        void tryEnterMobileFullscreen().then((entered) => {
+          if (entered && !portraitBlocked) {
+            dismissFullscreenGate();
+          }
+        });
+      }
     }
   };
 
-  let mode: GameMode = 'menu';
-  let hudVisible = false;
+  const activateRotateFullscreen = (): void => {
+    audio.unlock();
+    void tryEnterMobileFullscreen().then((entered) => {
+      if (entered && !portraitBlocked) {
+        dismissFullscreenGate();
+      }
+    });
+  };
+  rotateOverlay.addEventListener('click', activateRotateFullscreen);
+  rotateOverlay.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      activateRotateFullscreen();
+    }
+  });
 
   const setHudVisible = (visible: boolean): void => {
     hudVisible = visible;
@@ -266,10 +334,11 @@ async function boot(): Promise<void> {
   let pendingAvatarId: string | null = null;
 
   const menu = new MainMenu({
+    initiallyHidden: awaitingFullscreenGate,
     onUiClick: () => audio.playUiClick(),
     onStartClick: () => {
       audio.playUiStart();
-      if (isMobile) tryEnterMobileFullscreen();
+      if (isMobile) void tryEnterMobileFullscreen();
     },
     onStart: async (avatar) => {
       if (mode === 'playing') return;
@@ -285,6 +354,29 @@ async function boot(): Promise<void> {
       resumeGame();
     },
   });
+
+  const fullscreenGate = new FullscreenGate({
+    onEnterFullscreen: () => {
+      audio.unlock();
+      audio.playUiClick();
+      return tryEnterMobileFullscreen().then(() => {
+        dismissFullscreenGate();
+      });
+    },
+  });
+
+  dismissFullscreenGate = (): void => {
+    if (!awaitingFullscreenGate) return;
+    awaitingFullscreenGate = false;
+    fullscreenGate.hide();
+    if (mode === 'menu') {
+      menu.show();
+    }
+  };
+
+  if (awaitingFullscreenGate) {
+    fullscreenGate.show();
+  }
 
   const pauseMenu = new PauseMenu({
     onUiClick: () => audio.playUiClick(),
@@ -547,25 +639,27 @@ function scheduleSettledResize(): void {
   }, 160);
 }
 
+const handleFullscreenChange = (): void => {
+  scheduleSettledResize();
+  if (awaitingFullscreenGate && isFullscreenActive() && !portraitBlocked) {
+    dismissFullscreenGate();
+  }
+};
+
 app.renderer.on('resize', (w: number, h: number) => syncViewport(w, h));
 window.addEventListener('resize', onResize);
 window.visualViewport?.addEventListener('resize', onResize);
 window.addEventListener('orientationchange', scheduleSettledResize);
-document.addEventListener('fullscreenchange', scheduleSettledResize);
-document.addEventListener('webkitfullscreenchange', scheduleSettledResize);
+document.addEventListener('fullscreenchange', handleFullscreenChange);
+document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
 
 if (isMobile) {
-  window.addEventListener(
-    'pointerdown',
-    () => {
-      if (mode !== 'playing' || isFullscreenActive()) return;
-      const { w, h } = getVisibleViewportSize();
-      if (w > h) {
-        tryEnterMobileFullscreen();
-      }
-    },
-    { passive: true }
-  );
+  const reenterPlayingFullscreen = (): void => {
+    if (mode !== 'playing' || isFullscreenActive() || portraitBlocked) return;
+    void tryEnterMobileFullscreen();
+  };
+  window.addEventListener('touchend', reenterPlayingFullscreen, { capture: true, passive: true });
+  window.addEventListener('click', reenterPlayingFullscreen, { capture: true, passive: true });
 }
 
 /* ----------------------------------------------------------------- render */

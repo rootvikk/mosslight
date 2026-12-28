@@ -49,9 +49,17 @@ html, body {
   transition: opacity 0.7s ease;
 }
 
+#boot span {
+  transition: opacity 0.15s ease;
+}
+
 #boot.done {
   opacity: 0;
   pointer-events: none;
+}
+
+#boot.done span {
+  opacity: 0;
 }
 
 .time-capsule {
@@ -854,6 +862,63 @@ html, body {
   display: none;
 }
 
+.fullscreen-gate {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #b7c378;
+  z-index: 25;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  transition: opacity 0.4s ease, visibility 0.4s ease;
+}
+
+.fullscreen-gate.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.fullscreen-gate__circle {
+  appearance: none;
+  width: clamp(168px, 40vmin, 214px);
+  height: clamp(168px, 40vmin, 214px);
+  padding: 20px;
+  border-radius: 50%;
+  border: 3.5px solid #4d4e48;
+  background: #f0ff9f;
+  color: #303513;
+  font: 700 clamp(17px, 2.8vw, 22px) / 1.25 'Iosevka Charon Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: center;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  box-shadow: 0 0 0 5px rgba(240, 255, 159, 0.35), 0 6px 18px rgba(48, 53, 19, 0.18);
+  transition: transform 0.16s ease, background-color 0.16s ease;
+}
+
+.fullscreen-gate__circle:hover {
+  background: #f7ffca;
+  transform: scale(1.04);
+}
+
+.fullscreen-gate__circle:active {
+  background: #e4f58c;
+  transform: scale(0.95);
+}
+
+.fullscreen-gate__circle:focus-visible {
+  outline: 2px solid #4d4e48;
+  outline-offset: 6px;
+}
+
 .rotate-overlay {
   position: fixed;
   inset: 0;
@@ -864,7 +929,11 @@ html, body {
   color: #303513;
   z-index: 40;
   text-align: center;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .rotate-overlay.is-hidden {
