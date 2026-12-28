@@ -108,11 +108,15 @@ export class AudioManager {
   private windLayerGain: GainNode | null = null;
   private nightLayerGain: GainNode | null = null;
 
-  // Track which real ambient streams succeeded
+  // Track which real ambient/music streams succeeded
+  private readonly streamElements: HTMLAudioElement[] = [];
+  private hasRealMusic = false;
   private hasRealStream = false;
   private hasRealDay = false;
   private hasRealNight = false;
   private proceduralAmbienceStarted = false;
+  private proceduralMusicStarted = false;
+  private musicBufferFallbackTried = false;
 
   // Procedural fallback timers
   private birdTimer = 2.5;
@@ -187,7 +191,9 @@ export class AudioManager {
     }
 
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().then(() => {
+        this.retryPausedStreams();
+      });
     }
 
     this.unlocked = true;
@@ -196,7 +202,16 @@ export class AudioManager {
       this.assetsLoading = true;
       this.startStreamingLoops();
       void this.loadFootsteps();
+    } else {
+      this.retryPausedStreams();
     }
+  }
+
+  /** Returns true when the music track (or its fallback) is actively playing. */
+  isMusicPlaying(): boolean {
+    if (this.hasRealMusic || this.proceduralMusicStarted) return true;
+    const musicEl = this.streamElements[0];
+    return Boolean(musicEl && !musicEl.paused && !musicEl.ended);
   }
 
   isMuted(): boolean {
@@ -438,7 +453,9 @@ export class AudioManager {
   private startStreamingLoops(): void {
     if (!this.ctx || !this.musicGain) return;
 
-    this.attachStream(STREAM_TRACKS.music, this.musicGain, 1.0);
+    this.attachStream(STREAM_TRACKS.music, this.musicGain, 1.0, () => {
+      this.hasRealMusic = true;
+    });
     if (this.streamLayerGain) {
       this.attachStream(STREAM_TRACKS.stream, this.streamLayerGain, 0.85, () => {
         this.hasRealStream = true;
@@ -461,12 +478,26 @@ export class AudioManager {
       });
     }
 
-    // Start procedural fallback beds only if real streams fail to play
+    // Start fallback beds/music only if real streams fail to play
     window.setTimeout(() => {
+      if (!this.hasRealMusic) {
+        void this.startMusicFallback();
+      }
       if (!this.hasRealStream || !this.hasRealDay) {
         this.startProceduralFallbackBeds();
       }
     }, 1500);
+  }
+
+  private retryPausedStreams(): void {
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    for (const el of this.streamElements) {
+      if (el.paused) {
+        void el.play().catch(() => {
+          // Will retry on next valid user gesture
+        });
+      }
+    }
   }
 
   private attachStream(url: string, dest: AudioNode, gainScale: number, onPlaying?: () => void): void {
@@ -474,7 +505,13 @@ export class AudioManager {
     const el = new Audio(url);
     el.loop = true;
     el.preload = 'auto';
+    el.setAttribute('playsinline', '');
 
+    if (url.endsWith('.ogg') && el.canPlayType('audio/ogg; codecs="vorbis"') === '') {
+      return;
+    }
+
+    this.streamElements.push(el);
     const src = this.ctx.createMediaElementSource(el);
     const trim = this.ctx.createGain();
     trim.gain.value = gainScale;
@@ -483,8 +520,47 @@ export class AudioManager {
 
     el.addEventListener('playing', () => onPlaying?.(), { once: true });
     void el.play().catch(() => {
-      // Ignore missing files or autoplay blocks; fallback handles it cleanly.
+      // Retry on next valid user gesture (click/touchend/keydown) or fallback handles it.
     });
+  }
+
+  private async startMusicFallback(): Promise<void> {
+    if (!this.ctx || !this.musicGain || this.hasRealMusic || this.musicBufferFallbackTried) return;
+    this.musicBufferFallbackTried = true;
+
+    const decoded = await this.tryDecode(STREAM_TRACKS.music);
+    if (this.hasRealMusic || !this.ctx || !this.musicGain) return;
+
+    if (decoded) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = decoded;
+      src.loop = true;
+      src.connect(this.musicGain);
+      src.start();
+      this.hasRealMusic = true;
+      return;
+    }
+
+    this.startProceduralMusicPad();
+  }
+
+  private startProceduralMusicPad(): void {
+    if (!this.ctx || !this.musicGain || this.proceduralMusicStarted || this.hasRealMusic) return;
+    this.proceduralMusicStarted = true;
+
+    // Gentle warm meadow chord pad (C4, E4, G4, B4) for browsers without Ogg Vorbis support (e.g. iOS Safari).
+    const freqs = [261.63, 329.63, 392.0, 493.88];
+    const padGain = this.ctx.createGain();
+    padGain.gain.value = 0.045;
+    padGain.connect(this.musicGain);
+
+    for (const f of freqs) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = f;
+      osc.connect(padGain);
+      osc.start();
+    }
   }
 
   private async loadFootsteps(): Promise<void> {

@@ -57,6 +57,7 @@ interface GameDebugHandle {
   audio: {
     isMuted: () => boolean;
     isFootstepsEnabled: () => boolean;
+    isMusicPlaying: () => boolean;
     getVolume: (bus: 'master' | 'music' | 'ambience' | 'sfx') => number;
   };
 }
@@ -191,6 +192,11 @@ test.describe('Mosslight browser suite', () => {
     await enterMeadow(page);
     await expect(page.locator('.hud-settings-btn')).toBeVisible();
     await expect(page.locator('.time-capsule__label')).toHaveText('morning');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.audio.isMusicPlaying())
+      )
+      .toBe(true);
 
     const playingShot = await canvas.screenshot();
     expect(playingShot.byteLength).toBeGreaterThan(10_000);
@@ -740,7 +746,7 @@ test.describe('Mosslight browser suite', () => {
 });
 
 test.describe('Mosslight mobile touch UI', () => {
-  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+  test.use({ hasTouch: true, viewport: { width: 844, height: 390 } });
 
   test('renders icon-only phase-synced medallions and handles Hop, Wave, and Sit toggle', async ({ page }) => {
     const session = await openGame(page);
@@ -783,7 +789,10 @@ test.describe('Mosslight mobile touch UI', () => {
     await expect(sitBtn).toHaveClass(/is-active/);
     await expect(sitBtn).toHaveAttribute('aria-pressed', 'true');
 
-    // Stand back up clears active state
+    // Stand back up clears active state (wait 2 frames so prevSitKey resets after release)
+    await page.evaluate(
+      () => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())))
+    );
     await sitBtn.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true });
     await sitBtn.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true });
     await expect.poll(async () => (await readGameState(page)).charState).toBe('idle');
@@ -818,13 +827,17 @@ test.describe('Mosslight mobile touch UI', () => {
     expect(session.errors).toEqual([]);
   });
 
-  test('keeps camera viewport and character centered after rotating from portrait to landscape', async ({ page }) => {
+  test('blocks vertical portrait orientation with rotate overlay and centers character once rotated to landscape', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const session = await openGame(page);
-    await enterMeadow(page);
+    const rotateOverlay = page.locator('.rotate-overlay');
+    await expect(rotateOverlay).toBeVisible();
 
     await page.setViewportSize({ width: 844, height: 390 });
     await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
+    await expect(rotateOverlay).toBeHidden();
+
+    await enterMeadow(page);
 
     await expect
       .poll(async () =>

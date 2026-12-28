@@ -115,17 +115,34 @@ function isFullscreenActive(): boolean {
   return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
 }
 
+function lockLandscapeOrientation(): void {
+  const orientation = screen.orientation as ScreenOrientation & {
+    lock?: (orientation: string) => Promise<void>;
+  };
+  if (typeof orientation?.lock === 'function') {
+    void orientation.lock('landscape').catch(() => {
+      // Browsers without fullscreen or iOS Safari reject orientation lock
+    });
+  }
+}
+
 function tryEnterMobileFullscreen(): void {
   const el = document.documentElement as HTMLElement & {
     webkitRequestFullscreen?: () => Promise<void> | void;
   };
-  if (isFullscreenActive()) return;
+  if (isFullscreenActive()) {
+    lockLandscapeOrientation();
+    return;
+  }
   try {
     if (typeof el.requestFullscreen === 'function') {
       const res = el.requestFullscreen({ navigationUI: 'hide' });
-      if (res && typeof res.catch === 'function') res.catch(() => {});
+      if (res && typeof res.then === 'function') {
+        void res.then(lockLandscapeOrientation).catch(() => {});
+      }
     } else if (typeof el.webkitRequestFullscreen === 'function') {
       el.webkitRequestFullscreen();
+      lockLandscapeOrientation();
     }
   } catch {
     // Ignore when the browser rejects fullscreen (e.g. unsupported or missing gesture)
@@ -195,9 +212,43 @@ async function boot(): Promise<void> {
   input.setEnabled(false);
 
   const audio = new AudioManager();
-  const unlockAudio = (): void => audio.unlock();
-  window.addEventListener('pointerdown', unlockAudio, { once: true });
-  window.addEventListener('keydown', unlockAudio, { once: true });
+  const unlockAudio = (): void => {
+    audio.unlock();
+  };
+  window.addEventListener('click', unlockAudio, { passive: true });
+  window.addEventListener('touchend', unlockAudio, { passive: true });
+  window.addEventListener('pointerup', unlockAudio, { passive: true });
+  window.addEventListener('keydown', unlockAudio, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      audio.unlock();
+    }
+  });
+
+  const rotateOverlay = document.createElement('div');
+  rotateOverlay.className = 'rotate-overlay is-hidden';
+  rotateOverlay.setAttribute('aria-live', 'polite');
+  rotateOverlay.innerHTML =
+    '<div class="rotate-overlay__card">' +
+    '<div class="rotate-overlay__icon" aria-hidden="true">📱</div>' +
+    '<div class="rotate-overlay__title">Rotate to landscape</div>' +
+    '<div class="rotate-overlay__sub">Mosslight is made for horizontal play</div>' +
+    '</div>';
+  document.body.appendChild(rotateOverlay);
+
+  let portraitBlocked = false;
+  const syncOrientationGuard = (w: number, h: number): void => {
+    const nextBlocked = h > w;
+    if (nextBlocked === portraitBlocked) return;
+    portraitBlocked = nextBlocked;
+    rotateOverlay.classList.toggle('is-hidden', !portraitBlocked);
+    rotateOverlay.setAttribute('aria-hidden', String(!portraitBlocked));
+    if (portraitBlocked) {
+      input.setEnabled(false);
+    } else if (mode === 'playing') {
+      input.setEnabled(true);
+    }
+  };
 
   let mode: GameMode = 'menu';
   let hudVisible = false;
@@ -260,7 +311,7 @@ async function boot(): Promise<void> {
     menu.hide();
     setHudVisible(character.state !== 'sit');
     touchControls.setVisible(true);
-    input.setEnabled(true);
+    input.setEnabled(!portraitBlocked);
   };
 
   const settingsHudBtn = new SettingsHudButton({
@@ -548,6 +599,7 @@ function syncViewport(w: number, h: number): void {
   cam.setViewport(w, h);
   postFilter.setViewport(w, h);
   worldRoot.filterArea = app.screen;
+  syncOrientationGuard(w, h);
 }
 
 function onResize(): void {
@@ -557,6 +609,8 @@ function onResize(): void {
   }
   syncViewport(app.screen.width, app.screen.height);
 }
+
+syncOrientationGuard(initialView.w, initialView.h);
 
 let settleResizeTimer: number | null = null;
 function scheduleSettledResize(): void {

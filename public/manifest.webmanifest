@@ -3,7 +3,7 @@
   "short_name": "Mosslight",
   "start_url": "/",
   "display": "fullscreen",
-  "orientation": "any",
+  "orientation": "landscape",
   "background_color": "#eae4d2",
   "theme_color": "#b7c378"
 }
