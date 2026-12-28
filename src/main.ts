@@ -10,7 +10,7 @@ import { Boat, findBoatAnchors } from './boat.ts';
 import { makeGrainCanvas, TAU } from './brush.ts';
 import { Camera } from './camera.ts';
 import { Input } from './input.ts';
-import { PostProcessFilter } from './postprocess.ts';
+import { PostProcessFilter, type PostProcessQuality } from './postprocess.ts';
 import { WindSystem, sampleGust } from './wind.ts';
 import { WaterLife } from './water.ts';
 import { WildlifeSystem } from './wildlife.ts';
@@ -25,14 +25,83 @@ import {
 import { Character, loadCharacterFrames } from './character.ts';
 import { TimeCycle, type TimeLighting } from './timecycle.ts';
 import { BoatPromptButton, SettingsHudButton, TimeCapsuleHud, TouchControls } from './hud.ts';
-import { MainMenu, PauseMenu, SettingsMenu } from './menu.ts';
+import { MainMenu, PauseMenu, SettingsMenu, type GraphicsQuality } from './menu.ts';
 import { AudioManager } from './audio.ts';
 import type { Prop, Ripple } from './types.ts';
 
 type GameMode = 'menu' | 'playing' | 'paused' | 'settings';
 
+const QUALITY_STORAGE_KEY = 'mosslight.graphicsQuality';
+
+function detectMobileDevice(): boolean {
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const touchSmall =
+    typeof navigator !== 'undefined' &&
+    navigator.maxTouchPoints > 0 &&
+    Math.min(window.innerWidth, window.innerHeight) <= 1024;
+  return coarse || touchSmall;
+}
+
+function loadGraphicsQuality(): GraphicsQuality {
+  try {
+    const raw = window.localStorage.getItem(QUALITY_STORAGE_KEY);
+    if (raw === 'auto' || raw === 'high' || raw === 'low') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return 'auto';
+}
+
+function saveGraphicsQuality(q: GraphicsQuality): void {
+  try {
+    window.localStorage.setItem(QUALITY_STORAGE_KEY, q);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+interface QualityProfile {
+  resolution: number;
+  postQuality: PostProcessQuality;
+  maxFPS: number;
+}
+
+function resolveQualityProfile(q: GraphicsQuality, isMobile: boolean): QualityProfile {
+  const dpr = window.devicePixelRatio || 1;
+  if (q === 'high') {
+    return {
+      resolution: Math.min(dpr, 2),
+      postQuality: 'high',
+      maxFPS: 0,
+    };
+  }
+  if (q === 'low') {
+    return {
+      resolution: 1,
+      postQuality: 'low',
+      maxFPS: 60,
+    };
+  }
+  // 'auto'
+  if (isMobile) {
+    return {
+      resolution: Math.min(dpr, 1.5),
+      postQuality: 'balanced',
+      maxFPS: 60,
+    };
+  }
+  return {
+    resolution: Math.min(dpr, 2),
+    postQuality: 'high',
+    maxFPS: 0,
+  };
+}
+
 async function boot(): Promise<void> {
   const canvas = document.getElementById('game') as HTMLCanvasElement;
+  const isMobile = detectMobileDevice();
+  let graphicsQuality: GraphicsQuality = loadGraphicsQuality();
+  const initialProfile = resolveQualityProfile(graphicsQuality, isMobile);
 
   /* ------------------------------------------------------------------ setup */
 
@@ -40,12 +109,15 @@ async function boot(): Promise<void> {
   await app.init({
     canvas,
     resizeTo: window,
-    resolution: Math.min(window.devicePixelRatio || 1, 2),
+    resolution: initialProfile.resolution,
     autoDensity: true,
     backgroundColor: PAL.paper,
-    antialias: true,
+    backgroundAlpha: 1,
+    antialias: !isMobile,
+    powerPreference: 'high-performance',
     preference: 'webgl',
   });
+  app.ticker.maxFPS = initialProfile.maxFPS;
 
   const world = buildWorld(1337);
   const cam = new Camera(world, window.innerWidth, window.innerHeight);
@@ -210,6 +282,12 @@ async function boot(): Promise<void> {
     getTimePaused: () => timeCycle.paused,
     onTimePausedChange: (paused) => {
       timeCycle.paused = paused;
+    },
+    getGraphicsQuality: () => graphicsQuality,
+    onGraphicsQualityChange: (q) => {
+      graphicsQuality = q;
+      saveGraphicsQuality(q);
+      applyGraphicsQuality();
     },
     getVolume: (bus) => audio.getVolume(bus),
     onVolumeChange: (bus, value) => audio.setVolume(bus, value),
@@ -385,8 +463,8 @@ propsContainer.addChild(character.sprite);
 const cloudShadows = createCloudShadowLayer(world);
 worldContainer.addChild(cloudShadows.sprite);
 
-const motesGraphics = new Graphics();
-worldContainer.addChild(motesGraphics);
+const dustContainer = moteSystem.createDustLayer(world);
+worldContainer.addChild(dustContainer);
 
 const windGraphics = new Graphics();
 worldContainer.addChild(windGraphics);
@@ -395,8 +473,20 @@ const wildlifeGraphics = new Graphics();
 worldContainer.addChild(wildlifeGraphics);
 
 const postFilter = new PostProcessFilter(grainTexture, window.innerWidth, window.innerHeight);
+postFilter.setQuality(initialProfile.postQuality);
 worldRoot.filters = [postFilter];
 worldRoot.filterArea = app.screen;
+
+function applyGraphicsQuality(): void {
+  const profile = resolveQualityProfile(graphicsQuality, isMobile);
+  app.ticker.maxFPS = profile.maxFPS;
+  postFilter.setQuality(profile.postQuality);
+  if (app.renderer.resolution !== profile.resolution) {
+    app.renderer.resolution = profile.resolution;
+    app.resize();
+    syncViewport(app.screen.width, app.screen.height);
+  }
+}
 
 // Rendered above the night color-grading pass so fireflies and night glow stay luminous.
 const nightGlowContainer = new Container();
@@ -413,16 +503,41 @@ moteSystem.setFireflyAssets(fireflySpriteContainer, fireflyFrames);
 const mushroomGlows = createMushroomGlowLayer(world);
 nightGlowContainer.addChild(mushroomGlows.container);
 
-function onResize(): void {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
+function syncViewport(w: number, h: number): void {
   cam.setViewport(w, h);
   postFilter.setViewport(w, h);
   worldRoot.filterArea = app.screen;
 }
+
+function onResize(): void {
+  app.resize();
+  syncViewport(app.screen.width, app.screen.height);
+}
+
+app.renderer.on('resize', (w: number, h: number) => syncViewport(w, h));
 window.addEventListener('resize', onResize);
+window.visualViewport?.addEventListener('resize', onResize);
 
 /* ----------------------------------------------------------------- render */
+
+const riverSegCount = world.river.left.length;
+const visibleRiverSeg = new Uint8Array(riverSegCount);
+
+function updateVisibleRiverSegments(b: { left: number; right: number; top: number; bottom: number }): void {
+  visibleRiverSeg.fill(0);
+  const center = world.river.center;
+  const pad = 160;
+  for (let i = 0; i < riverSegCount; i++) {
+    const pt = center[i];
+    if (pt.x >= b.left - pad && pt.x <= b.right + pad && pt.y >= b.top - pad && pt.y <= b.bottom + pad) {
+      const prev = i > 0 ? i - 1 : i;
+      const next = i + 1 < riverSegCount ? i + 1 : i;
+      visibleRiverSeg[prev] = 1;
+      visibleRiverSeg[i] = 1;
+      visibleRiverSeg[next] = 1;
+    }
+  }
+}
 
 function drawWaterLayer(t: number, lighting: TimeLighting): void {
   const g = waterGraphics;
@@ -430,6 +545,8 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
 
   const b = cam.bounds();
   const river = world.river;
+  const nRiver = river.left.length;
+  updateVisibleRiverSegments(b);
 
   // Subsurface fish silhouettes beneath sparkles, shoreline lapping, and prop wakes
   waterLife.drawFish(g, t, b);
@@ -447,10 +564,14 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
     boatItem.drawWake(g, t);
   }
 
-  // Animated water shimmer
+  // Animated water shimmer (spatially culled by visible river segments before trig/lerp)
   for (const s of sparkles) {
+    let fi = (s.i0 + t * s.flow) % nRiver;
+    if (fi < 0) fi += nRiver;
+    if (!visibleRiverSeg[fi | 0]) continue;
+
     const u = s.u + Math.sin(t * s.bobSpeed + s.phase) * s.bob;
-    const p = riverPoint(river, s.i0 + t * s.flow, u);
+    const p = riverPoint(river, fi, u);
     if (p.x < b.left - 36 || p.x > b.right + 36 || p.y < b.top - 36 || p.y > b.bottom + 36) continue;
     if (Math.min(u, 1 - u) * p.w < 8) continue;
 
@@ -516,8 +637,12 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
 
   // Floating leaves and petals riding the current
   for (const f of flotsam) {
+    let fi = (f.i0 + t * f.flow) % nRiver;
+    if (fi < 0) fi += nRiver;
+    if (!visibleRiverSeg[fi | 0]) continue;
+
     const u = f.u + Math.sin(t * f.bobSpeed + f.phase) * f.bob;
-    const p = riverPoint(river, f.i0 + t * f.flow, u);
+    const p = riverPoint(river, fi, u);
     if (p.x < b.left - 24 || p.x > b.right + 24 || p.y < b.top - 24 || p.y > b.bottom + 24) continue;
     if (Math.min(u, 1 - u) * p.w < 7) continue;
 
@@ -843,7 +968,7 @@ function drawWildlife(daylightFactor: number): void {
 }
 
 function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
-  moteSystem.draw(motesGraphics, t, cam.bounds(), lighting, focus);
+  moteSystem.draw(null, t, cam.bounds(), lighting, focus);
   playerGlow.update(character.x, character.y, lighting.nightFactor, t);
 }
 
@@ -906,8 +1031,17 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
   }
   const footprints: Footprint[] = [];
   let footprintSide = 1;
+  let footprintsHadContent = false;
 
   const updateFootprints = (dt: number): void => {
+    if (footprints.length === 0) {
+      if (footprintsHadContent) {
+        footprintGraphics.clear();
+        footprintsHadContent = false;
+      }
+      return;
+    }
+    footprintsHadContent = true;
     const g = footprintGraphics;
     g.clear();
     const b = cam.bounds();
@@ -1058,7 +1192,14 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     }
   }
 
+  let cachedRiverX = NaN;
+  let cachedRiverY = NaN;
+  let cachedRiverSample = { dist: 0, x: 0, y: 0 };
+
   function nearestRiverSample(x: number, y: number): { dist: number; x: number; y: number } {
+    if (Math.hypot(x - cachedRiverX, y - cachedRiverY) < 6) {
+      return cachedRiverSample;
+    }
     const pts = world.river.center;
     let bestSq = Infinity;
     let bestPt = pts[0] ?? { x, y };
@@ -1071,14 +1212,24 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
         bestPt = pts[i];
       }
     }
-    return { dist: Math.sqrt(bestSq), x: bestPt.x, y: bestPt.y };
+    cachedRiverX = x;
+    cachedRiverY = y;
+    cachedRiverSample = { dist: Math.sqrt(bestSq), x: bestPt.x, y: bestPt.y };
+    return cachedRiverSample;
   }
 
   let booted = false;
+  let lastOverlayRenderAt = 0;
 
   app.ticker.add((ticker) => {
     const dt = Math.min(0.05, ticker.deltaMS / 1000);
     const t = performance.now() / 1000;
+
+    // Throttle background world simulation & redraws while menu/pause/settings overlays are open
+    if (booted && mode !== 'playing') {
+      if (t - lastOverlayRenderAt < 0.1) return;
+      lastOverlayRenderAt = t;
+    }
 
     if (mode === 'playing') {
       timeCycle.update(dt);

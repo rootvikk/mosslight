@@ -11,6 +11,7 @@ dist-ssr/
 *.local
 *.tsbuildinfo
 .vite/
+.wrangler/
 
 # Playwright & test outputs
 playwright-report/

@@ -1,6 +1,7 @@
 import type { Graphics } from 'pixi.js';
 import { PAL } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
+import { SpatialGrid } from './spatial.ts';
 import { riverPoint } from './world.ts';
 import type { Bounds, Prop, River, RiverEdgePoint, Vec2, World } from './types.ts';
 
@@ -48,6 +49,7 @@ const FISH_COLOR = '#3a5951';
 export class WaterLife {
   private readonly river: River;
   private readonly wakes: PropWake[] = [];
+  private readonly wakeGrid = new SpatialGrid<PropWake>(256);
   private readonly fish: RiverFish[] = [];
 
   constructor(world: World, seed = 2026) {
@@ -123,7 +125,7 @@ export class WaterLife {
       const baseRadius =
         p.type === 'lily' ? 10 * p.scale : p.type === 'stone' ? 12 * p.scale : 7.5 * p.scale;
 
-      this.wakes.push({
+      const wake: PropWake = {
         x: anchor.x,
         y: anchor.y,
         fx,
@@ -133,7 +135,9 @@ export class WaterLife {
         radius: baseRadius,
         phase: p.phase,
         strength: p.type === 'lily' ? 0.95 : p.type === 'stone' ? 1.0 : 0.72,
-      });
+      };
+      this.wakes.push(wake);
+      this.wakeGrid.insert(wake.x, wake.y, wake);
     }
   }
 
@@ -346,6 +350,8 @@ export class WaterLife {
         g.stroke({ color: PAL.water.light, width: 1.4, alpha, cap: 'round', join: 'round' });
 
         if (lap > 0.58) {
+          const glintAlpha = alpha * 0.65 * ((lap - 0.58) / 0.42);
+          if (glintAlpha < 0.02) continue;
           const glintInset = inset1 + 2.4;
           const gx0 = p0.x - e0.nx * (inset0 + 2.0);
           const gy0 = p0.y - e0.ny * (inset0 + 2.0);
@@ -358,7 +364,7 @@ export class WaterLife {
           g.stroke({
             color: PAL.water.glint,
             width: 0.9,
-            alpha: alpha * 0.65 * ((lap - 0.58) / 0.42),
+            alpha: glintAlpha,
             cap: 'round',
             join: 'round',
           });
@@ -375,7 +381,8 @@ export class WaterLife {
    */
   drawWakes(g: Graphics, t: number, b: Bounds): void {
     const margin = 48;
-    for (const w of this.wakes) {
+    const visibleWakes = this.wakeGrid.queryBounds(b, margin);
+    for (const w of visibleWakes) {
       if (
         w.x < b.left - margin ||
         w.x > b.right + margin ||

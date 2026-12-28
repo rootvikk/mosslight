@@ -1,4 +1,4 @@
-import { Container, Graphics, Sprite, Texture, TilingSprite } from 'pixi.js';
+import { Container, Graphics, Particle, ParticleContainer, Rectangle, Sprite, Texture, TilingSprite } from 'pixi.js';
 import { Rng, clamp, lerp } from './rng.ts';
 import { SpatialGrid } from './spatial.ts';
 import type { TimeLighting } from './timecycle.ts';
@@ -252,6 +252,25 @@ interface LightningBug {
 }
 
 let sharedGlowTexture: Texture | null = null;
+let sharedDustTexture: Texture | null = null;
+
+function getDustDotTexture(): Texture {
+  if (sharedDustTexture) return sharedDustTexture;
+  const size = 16;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size * 0.5;
+  const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  grad.addColorStop(0.68, 'rgba(255, 255, 255, 0.9)');
+  grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  sharedDustTexture = Texture.from(canvas);
+  return sharedDustTexture;
+}
 
 function getRadialGlowTexture(): Texture {
   if (sharedGlowTexture) return sharedGlowTexture;
@@ -279,6 +298,8 @@ export class MoteSystem {
   private readonly dustGrid = new SpatialGrid<Mote>(256);
   private readonly glowGrid = new SpatialGrid<GlowMote>(256);
   private readonly fireflyGrid = new SpatialGrid<LightningBug>(256);
+  private readonly dustParticles: Particle[] = [];
+  private dustContainer: ParticleContainer<Particle> | null = null;
   private readonly fireflySprites: Sprite[] = [];
   private readonly glowSprites: Sprite[] = [];
   private fireflyFrames: Texture[] = [];
@@ -415,6 +436,23 @@ export class MoteSystem {
     this.glowContainer = container;
   }
 
+  createDustLayer(world: World): ParticleContainer<Particle> {
+    const tex = getDustDotTexture();
+    const container = new ParticleContainer<Particle>({
+      texture: tex,
+      boundsArea: new Rectangle(0, 0, world.W, world.H),
+      dynamicProperties: {
+        position: true,
+        color: true,
+        vertex: true,
+        rotation: false,
+        uvs: false,
+      },
+    });
+    this.dustContainer = container;
+    return container;
+  }
+
   get fireflyGatherBlend(): number {
     return this.gatherBlend;
   }
@@ -488,22 +526,57 @@ export class MoteSystem {
     return idx + 1;
   }
 
-  draw(dustG: Graphics, t: number, b: Bounds, lighting?: TimeLighting, focus?: MoteFocus): void {
+  draw(dustG: Graphics | null, t: number, b: Bounds, lighting?: TimeLighting, focus?: MoteFocus): void {
     const pollenFactor = lighting?.pollenFactor ?? 1;
     const fireflyFactor = lighting?.fireflyFactor ?? 1;
     const nightFactor = lighting?.nightFactor ?? 0;
     const gatherActive = this.gatherBlend > 0.005 && Boolean(focus);
 
-    dustG.clear();
     const visibleDust = this.dustGrid.queryBounds(b, 32);
-    for (const m of visibleDust) {
-      const x = m.x + Math.sin(t * m.speed + m.phase) * m.drift;
-      const y = m.y + Math.cos(t * m.speed * 0.7 + m.phase) * m.drift * 0.6;
-      if (x < b.left || x > b.right || y < b.top || y > b.bottom) continue;
-      const a = clamp(0.16 + 0.16 * Math.sin(t * m.speed * 2 + m.phase), 0, 0.4) * (0.45 + 0.55 * pollenFactor);
-      if (a < 0.01) continue;
-      dustG.circle(x, y, m.r);
-      dustG.fill({ color: '#fdf8e6', alpha: a });
+    if (this.dustContainer) {
+      const tex = getDustDotTexture();
+      const invTexHalf = 1 / (tex.width * 0.5);
+      let dustIdx = 0;
+      for (const m of visibleDust) {
+        const x = m.x + Math.sin(t * m.speed + m.phase) * m.drift;
+        const y = m.y + Math.cos(t * m.speed * 0.7 + m.phase) * m.drift * 0.6;
+        if (x < b.left || x > b.right || y < b.top || y > b.bottom) continue;
+        const a = clamp(0.16 + 0.16 * Math.sin(t * m.speed * 2 + m.phase), 0, 0.4) * (0.45 + 0.55 * pollenFactor);
+        if (a < 0.01) continue;
+
+        let p = this.dustParticles[dustIdx];
+        if (!p) {
+          p = new Particle({
+            texture: tex,
+            anchorX: 0.5,
+            anchorY: 0.5,
+            tint: 0xfdf8e6,
+          });
+          this.dustContainer.addParticle(p);
+          this.dustParticles.push(p);
+        }
+        dustIdx++;
+        p.x = x;
+        p.y = y;
+        const sc = m.r * invTexHalf * 1.25;
+        p.scaleX = sc;
+        p.scaleY = sc;
+        p.alpha = a;
+      }
+      for (let i = dustIdx; i < this.dustParticles.length; i++) {
+        this.dustParticles[i].alpha = 0;
+      }
+    } else if (dustG) {
+      dustG.clear();
+      for (const m of visibleDust) {
+        const x = m.x + Math.sin(t * m.speed + m.phase) * m.drift;
+        const y = m.y + Math.cos(t * m.speed * 0.7 + m.phase) * m.drift * 0.6;
+        if (x < b.left || x > b.right || y < b.top || y > b.bottom) continue;
+        const a = clamp(0.16 + 0.16 * Math.sin(t * m.speed * 2 + m.phase), 0, 0.4) * (0.45 + 0.55 * pollenFactor);
+        if (a < 0.01) continue;
+        dustG.circle(x, y, m.r);
+        dustG.fill({ color: '#fdf8e6', alpha: a });
+      }
     }
 
     for (const sp of this.glowSprites) {

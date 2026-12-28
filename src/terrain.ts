@@ -5,7 +5,7 @@ import { Rng, fbm, makeValueNoise } from './rng.ts';
 import { SpatialGrid } from './spatial.ts';
 import type { Bounds, Vec2, World } from './types.ts';
 
-export const CHUNK_SIZE = 1024;
+export const CHUNK_SIZE = 512;
 
 interface DrawItem {
   draw: (ctx: CanvasRenderingContext2D) => void;
@@ -32,10 +32,13 @@ export class TerrainLayer {
   private readonly bankBuckets: DrawItem[][];
   private readonly pathGrid: SpatialGrid<{ x: number; y: number; r: number }>;
   private readonly detailSeed: number;
+  private lastBounds: Bounds;
+  private idleScheduled = false;
 
   constructor(world: World, rng: Rng, initialBounds: Bounds, detailSeed = 9001) {
     this.world = world;
     this.detailSeed = detailSeed;
+    this.lastBounds = initialBounds;
     this.cols = Math.ceil(world.W / CHUNK_SIZE);
     this.rows = Math.ceil(world.H / CHUNK_SIZE);
     const total = this.cols * this.rows;
@@ -90,6 +93,7 @@ export class TerrainLayer {
       }
     }
     this.updateVisibility(initialBounds);
+    this.scheduleIdlePrebake();
   }
 
   private bucketInsert(
@@ -963,7 +967,7 @@ export class TerrainLayer {
     oy: number,
     rng: Rng
   ): void {
-    const count = 6500;
+    const count = Math.round(6500 * (CHUNK_SIZE / 1024) * (CHUNK_SIZE / 1024));
     for (let i = 0; i < count; i++) {
       const x = ox + rng.range(0, CHUNK_SIZE);
       const y = oy + rng.range(0, CHUNK_SIZE);
@@ -1115,8 +1119,7 @@ export class TerrainLayer {
     }
   }
 
-  update(bounds: Bounds): void {
-    // Bake at most 1 unbaked chunk per frame within 1-chunk prefetch margin
+  private findNearestUnbaked(bounds: Bounds, pad: number): ChunkCell | null {
     const vcx = (bounds.left + bounds.right) * 0.5;
     const vcy = (bounds.top + bounds.bottom) * 0.5;
     let best: ChunkCell | null = null;
@@ -1124,7 +1127,7 @@ export class TerrainLayer {
 
     for (const cell of this.chunks) {
       if (cell.baked) continue;
-      if (!this.intersects(cell, bounds, CHUNK_SIZE)) continue;
+      if (!this.intersects(cell, bounds, pad)) continue;
       const dx = cell.ox + CHUNK_SIZE * 0.5 - vcx;
       const dy = cell.oy + CHUNK_SIZE * 0.5 - vcy;
       const d2 = dx * dx + dy * dy;
@@ -1133,9 +1136,41 @@ export class TerrainLayer {
         best = cell;
       }
     }
+    return best;
+  }
 
-    if (best) {
-      this.bakeChunk(best);
+  private scheduleIdlePrebake(): void {
+    if (this.idleScheduled) return;
+    if (!this.findNearestUnbaked(this.lastBounds, CHUNK_SIZE * 1.5)) return;
+    this.idleScheduled = true;
+
+    const run = (deadline?: { timeRemaining: () => number; didTimeout: boolean }) => {
+      this.idleScheduled = false;
+      const next = this.findNearestUnbaked(this.lastBounds, CHUNK_SIZE * 1.5);
+      if (next && (!deadline || deadline.didTimeout || deadline.timeRemaining() > 4)) {
+        this.bakeChunk(next);
+        this.updateVisibility(this.lastBounds);
+      }
+      if (this.findNearestUnbaked(this.lastBounds, CHUNK_SIZE * 1.5)) {
+        this.scheduleIdlePrebake();
+      }
+    };
+
+    if (typeof requestIdleCallback === 'function') {
+      requestIdleCallback(run, { timeout: 120 });
+    } else {
+      setTimeout(() => run(), 32);
+    }
+  }
+
+  update(bounds: Bounds): void {
+    this.lastBounds = bounds;
+    // Synchronously bake at most 1 unbaked chunk per frame if it is within visible margin
+    const urgent = this.findNearestUnbaked(bounds, 64);
+    if (urgent) {
+      this.bakeChunk(urgent);
+    } else {
+      this.scheduleIdlePrebake();
     }
     this.updateVisibility(bounds);
   }

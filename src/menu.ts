@@ -114,6 +114,9 @@ export class MainMenu {
   private readonly root: HTMLDivElement;
   private readonly portrait: HTMLImageElement;
   private readonly card: HTMLDivElement;
+  private readonly avatarName: HTMLDivElement;
+  private readonly dotButtons: HTMLButtonElement[] = [];
+  private readonly preloadedPortraits: HTMLImageElement[] = [];
   private readonly startButton: HTMLButtonElement;
   private readonly avatars: AvatarOption[];
   private readonly onStart: (avatar: AvatarOption) => void;
@@ -129,6 +132,13 @@ export class MainMenu {
     this.onStart = options.onStart;
     this.onUiClick = options.onUiClick;
     this.onStartClick = options.onStartClick;
+
+    for (const avatar of this.avatars) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = avatar.portraitUrl;
+      this.preloadedPortraits.push(img);
+    }
 
     this.root = document.createElement('div');
     this.root.className = 'main-menu';
@@ -166,9 +176,33 @@ export class MainMenu {
 
     avatarRow.append(prevButton, this.card, nextButton);
 
+    const avatarMeta = document.createElement('div');
+    avatarMeta.className = 'main-menu__avatar-meta';
+
+    this.avatarName = document.createElement('div');
+    this.avatarName.className = 'main-menu__avatar-name';
+    this.avatarName.setAttribute('aria-live', 'polite');
+
+    const dotsRow = document.createElement('div');
+    dotsRow.className = 'main-menu__dots';
+    dotsRow.setAttribute('role', 'group');
+    dotsRow.setAttribute('aria-label', 'Select character');
+
+    this.avatars.forEach((avatar, index) => {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'main-menu__dot';
+      dot.setAttribute('aria-label', `Select ${avatar.label}`);
+      dot.addEventListener('click', () => this.selectAvatar(index));
+      this.dotButtons.push(dot);
+      dotsRow.appendChild(dot);
+    });
+
+    avatarMeta.append(this.avatarName, dotsRow);
+
     this.startButton = createBrushButton(getNextPlayLabel(), () => this.triggerStart());
 
-    content.append(avatarRow, this.startButton);
+    content.append(avatarRow, avatarMeta, this.startButton);
     this.root.appendChild(content);
     parent.appendChild(this.root);
 
@@ -197,10 +231,23 @@ export class MainMenu {
     this.renderAvatar();
   }
 
+  private selectAvatar(index: number): void {
+    if (index === this.selectedIndex) return;
+    this.onUiClick?.();
+    this.selectedIndex = index;
+    this.renderAvatar();
+  }
+
   private renderAvatar(): void {
     const current = this.avatars[this.selectedIndex];
     this.portrait.src = current.portraitUrl;
     this.portrait.alt = current.label;
+    this.avatarName.textContent = current.label;
+    this.dotButtons.forEach((dot, index) => {
+      const active = index === this.selectedIndex;
+      dot.classList.toggle('is-active', active);
+      dot.setAttribute('aria-pressed', String(active));
+    });
   }
 
   private triggerStart(): void {
@@ -278,6 +325,8 @@ export class PauseMenu {
   }
 }
 
+export type GraphicsQuality = 'auto' | 'high' | 'low';
+
 export interface SettingsMenuOptions {
   parent?: HTMLElement;
   getFootstepsEnabled: () => boolean;
@@ -286,6 +335,8 @@ export interface SettingsMenuOptions {
   onMutedChange: (muted: boolean) => void;
   getTimePaused?: () => boolean;
   onTimePausedChange?: (paused: boolean) => void;
+  getGraphicsQuality?: () => GraphicsQuality;
+  onGraphicsQualityChange?: (quality: GraphicsQuality) => void;
   getVolume: (bus: 'master' | 'music' | 'ambience' | 'sfx') => number;
   onVolumeChange: (bus: 'master' | 'music' | 'ambience' | 'sfx', value: number) => void;
   onBack: () => void;
@@ -336,6 +387,7 @@ export class SettingsMenu {
   private readonly footstepsToggle: HTMLButtonElement;
   private readonly muteToggle: HTMLButtonElement;
   private readonly timePauseToggle: HTMLButtonElement | null = null;
+  private readonly graphicsCycleBtn: HTMLButtonElement | null = null;
   private readonly sliders = new Map<'master' | 'music' | 'ambience' | 'sfx', HTMLInputElement>();
   private readonly guideGrid: HTMLDivElement;
   private touchMode = detectInitialTouchMode();
@@ -419,6 +471,30 @@ export class SettingsMenu {
       this.timePauseToggle = timeToggle;
       timeRow.append(timeLabel, timeToggle);
       controls.appendChild(timeRow);
+    }
+
+    if (this.options.getGraphicsQuality && this.options.onGraphicsQualityChange) {
+      const gfxRow = document.createElement('div');
+      gfxRow.className = 'settings-menu__row';
+      const gfxLabel = document.createElement('span');
+      gfxLabel.className = 'settings-menu__label';
+      gfxLabel.textContent = 'Graphics';
+
+      const gfxBtn = document.createElement('button');
+      gfxBtn.type = 'button';
+      gfxBtn.className = 'settings-menu__cycle';
+      gfxBtn.setAttribute('aria-label', 'Cycle graphics quality');
+      const order: readonly GraphicsQuality[] = ['auto', 'high', 'low'];
+      gfxBtn.addEventListener('click', () => {
+        const cur = this.options.getGraphicsQuality?.() ?? 'auto';
+        const next = order[(order.indexOf(cur) + 1) % order.length];
+        this.options.onGraphicsQualityChange?.(next);
+        this.options.onUiClick?.();
+        this.sync();
+      });
+      this.graphicsCycleBtn = gfxBtn;
+      gfxRow.append(gfxLabel, gfxBtn);
+      controls.appendChild(gfxRow);
     }
 
     // Volume sliders for AudioManager buses
@@ -518,6 +594,12 @@ export class SettingsMenu {
       const paused = this.options.getTimePaused();
       this.timePauseToggle.classList.toggle('is-checked', paused);
       this.timePauseToggle.setAttribute('aria-pressed', String(paused));
+    }
+
+    if (this.graphicsCycleBtn && this.options.getGraphicsQuality) {
+      const q = this.options.getGraphicsQuality();
+      this.graphicsCycleBtn.textContent = q;
+      this.graphicsCycleBtn.dataset.quality = q;
     }
 
     for (const [bus, slider] of this.sliders) {

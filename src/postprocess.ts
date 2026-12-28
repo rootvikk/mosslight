@@ -8,8 +8,8 @@ out vec4 finalColor;
 
 uniform sampler2D uTexture;
 uniform sampler2D uGrain;
-uniform vec4 uInputSize;
-uniform vec2 uViewport;
+uniform highp vec4 uInputSize;
+uniform highp vec2 uViewport;
 uniform float uGrainSize;
 uniform float uGrainAlpha;
 uniform vec3 uTintColor;
@@ -56,17 +56,20 @@ void main() {
 }
 `;
 
+export type PostProcessQuality = 'high' | 'balanced' | 'low';
+
 export class PostProcessFilter extends Filter {
   constructor(grainTexture: Texture, viewW: number, viewH: number) {
     const glProgram = GlProgram.from({
       vertex: defaultFilterVert,
       fragment,
       name: 'mosslight-postprocess',
-      preferredFragmentPrecision: 'highp',
     });
 
     super({
       glProgram,
+      resolution: 'inherit',
+      antialias: 'off',
       resources: {
         uGrain: grainTexture.source,
         postUniforms: {
@@ -82,6 +85,11 @@ export class PostProcessFilter extends Filter {
         },
       },
     });
+  }
+
+  setQuality(quality: PostProcessQuality): void {
+    this.resolution = quality === 'high' ? 'inherit' : 1;
+    this.resources.postUniforms.uniforms.uGrainAlpha = quality === 'low' ? 0 : 0.13;
   }
 
   setViewport(w: number, h: number): void {
