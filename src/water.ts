@@ -1,0 +1,441 @@
+import type { Graphics } from 'pixi.js';
+import { PAL } from './palette.ts';
+import { Rng, clamp } from './rng.ts';
+import { riverPoint } from './world.ts';
+import type { Bounds, Prop, River, RiverEdgePoint, Vec2, World } from './types.ts';
+
+interface PropWake {
+  x: number;
+  y: number;
+  /** Downstream unit vector */
+  fx: number;
+  fy: number;
+  /** Cross-stream unit vector */
+  nx: number;
+  ny: number;
+  radius: number;
+  phase: number;
+  strength: number;
+}
+
+interface RiverFish {
+  i0: number;
+  u: number;
+  /** River indices per second (negative = swimming upstream, positive = downstream) */
+  flow: number;
+  uAmp: number;
+  uFreq: number;
+  phase: number;
+  len: number;
+  width: number;
+  tailFreq: number;
+  alpha: number;
+  iOffset: number;
+  uOffset: number;
+  burstI: number;
+  burstU: number;
+  burstTimer: number;
+}
+
+const FISH_COLOR = '#3a5951';
+
+/**
+ * Manages living-water details along the river:
+ * - Subsurface fish silhouettes swimming beneath sparkles
+ * - Shoreline lapping foam and highlight strokes along riverbanks
+ * - V-shaped wakes and trailing ripples downstream of river props
+ */
+export class WaterLife {
+  private readonly river: River;
+  private readonly wakes: PropWake[] = [];
+  private readonly fish: RiverFish[] = [];
+
+  constructor(world: World, seed = 2026) {
+    this.river = world.river;
+    this.initWakes(world);
+    this.initFish(new Rng(seed));
+  }
+
+  private initWakes(world: World): void {
+    const center = world.river.center;
+    const n = center.length;
+
+    const nearestCenterIndex = (x: number, y: number): { idx: number; distSq: number } => {
+      let bestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < n; i++) {
+        const dx = center[i].x - x;
+        const dy = center[i].y - y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDist) {
+          bestDist = d2;
+          bestIdx = i;
+        }
+      }
+      return { idx: bestIdx, distSq: bestDist };
+    };
+
+    const findWaterAnchor = (p: Prop): { x: number; y: number } | null => {
+      if (p.type === 'lily') {
+        return { x: p.x, y: p.y };
+      }
+      if (p.type !== 'reed' && p.type !== 'stone') {
+        return null;
+      }
+      if (world.mask.at(p.x, p.y)) {
+        return { x: p.x, y: p.y };
+      }
+      // Check if a bank-side reed or stone is right against the water edge
+      const probeR = p.type === 'stone' ? 18 : 16;
+      let sumX = 0;
+      let sumY = 0;
+      let hits = 0;
+      for (let k = 0; k < 8; k++) {
+        const ang = (k / 8) * Math.PI * 2;
+        const wx = p.x + Math.cos(ang) * probeR;
+        const wy = p.y + Math.sin(ang) * probeR;
+        if (world.mask.at(wx, wy)) {
+          sumX += wx;
+          sumY += wy;
+          hits++;
+        }
+      }
+      if (hits === 0) return null;
+      return {
+        x: p.x * 0.35 + (sumX / hits) * 0.65,
+        y: p.y * 0.35 + (sumY / hits) * 0.65,
+      };
+    };
+
+    for (const p of world.props) {
+      const anchor = findWaterAnchor(p);
+      if (!anchor) continue;
+
+      const { idx } = nearestCenterIndex(anchor.x, anchor.y);
+      const a = center[Math.max(0, idx - 1)];
+      const b = center[Math.min(n - 1, idx + 1)];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const fx = dx / len;
+      const fy = dy / len;
+
+      const baseRadius =
+        p.type === 'lily' ? 10 * p.scale : p.type === 'stone' ? 12 * p.scale : 7.5 * p.scale;
+
+      this.wakes.push({
+        x: anchor.x,
+        y: anchor.y,
+        fx,
+        fy,
+        nx: -fy,
+        ny: fx,
+        radius: baseRadius,
+        phase: p.phase,
+        strength: p.type === 'lily' ? 0.95 : p.type === 'stone' ? 1.0 : 0.72,
+      });
+    }
+  }
+
+  private initFish(rng: Rng): void {
+    const n = this.river.left.length;
+    const riverRatio = this.river.center.length / 220;
+    const count = Math.round(18 * riverRatio);
+    for (let k = 0; k < count; k++) {
+      const upstream = rng.chance(0.62);
+      // Concentrate extra fish in the lower-mid Wide Lily Pond (~0.58..0.72 of river)
+      const inPond = k % 3 === 0;
+      const i0 = inPond ? rng.range(n * 0.58, n * 0.72) : rng.range(4, n - 4);
+      this.fish.push({
+        i0,
+        u: rng.range(0.24, 0.76),
+        flow: upstream ? -rng.range(0.45, 1.05) : rng.range(0.35, 0.85),
+        uAmp: rng.range(0.03, 0.09),
+        uFreq: rng.range(0.35, 0.75),
+        phase: rng.range(0, Math.PI * 2),
+        len: rng.range(11, 18),
+        width: rng.range(2.6, 4.1),
+        tailFreq: rng.range(6.0, 9.5),
+        alpha: rng.range(0.16, 0.27),
+        iOffset: 0,
+        uOffset: 0,
+        burstI: 0,
+        burstU: 0,
+        burstTimer: 0,
+      });
+    }
+  }
+
+  update(dt: number): void {
+    for (const f of this.fish) {
+      if (f.burstTimer > 0) {
+        f.burstTimer = Math.max(0, f.burstTimer - dt);
+        const decay = Math.exp(-dt * 2.4);
+        f.iOffset += f.burstI * dt;
+        f.uOffset = clamp(f.uOffset + f.burstU * dt, -0.35, 0.35);
+        f.burstI *= decay;
+        f.burstU *= decay;
+      } else if (f.uOffset !== 0) {
+        f.uOffset *= Math.exp(-dt * 0.6);
+        if (Math.abs(f.uOffset) < 0.001) f.uOffset = 0;
+      }
+    }
+  }
+
+  /**
+   * Nudges nearby subsurface fish away from a ripple or shoreline splash.
+   */
+  disturbFishNear(wx: number, wy: number, t: number, radius = 135): boolean {
+    const rSq = radius * radius;
+    let disturbed = false;
+    for (const f of this.fish) {
+      const iCur = f.i0 + f.iOffset + t * f.flow;
+      const uCur = clamp(f.u + f.uOffset + Math.sin(t * f.uFreq + f.phase) * f.uAmp, 0.16, 0.84);
+      const p = riverPoint(this.river, iCur, uCur);
+      const dx = p.x - wx;
+      const dy = p.y - wy;
+      const dSq = dx * dx + dy * dy;
+      if (dSq > rSq) continue;
+
+      const pNextI = riverPoint(this.river, iCur + 0.5, uCur);
+      const pNextU = riverPoint(this.river, iCur, Math.min(0.9, uCur + 0.1));
+      const tiX = pNextI.x - p.x;
+      const tiY = pNextI.y - p.y;
+      const tuX = pNextU.x - p.x;
+      const tuY = pNextU.y - p.y;
+      const d = Math.sqrt(dSq) || 1;
+      const awayX = dx / d;
+      const awayY = dy / d;
+
+      const pushI = awayX * tiX + awayY * tiY >= 0 ? 1 : -1;
+      const pushU = awayX * tuX + awayY * tuY >= 0 ? 1 : -1;
+      const strength = 1 - (d / radius) * 0.5;
+      f.burstI = pushI * (2.6 + 1.8 * strength);
+      f.burstU = pushU * (0.28 + 0.22 * strength);
+      f.burstTimer = 1.25;
+      disturbed = true;
+    }
+    return disturbed;
+  }
+
+  /**
+   * Draws soft, dark fish silhouettes swimming beneath the water sparkles layer.
+   */
+  drawFish(g: Graphics, t: number, b: Bounds): void {
+    const margin = 40;
+    for (const f of this.fish) {
+      const iCur = f.i0 + f.iOffset + t * f.flow;
+      const uCur = clamp(f.u + f.uOffset + Math.sin(t * f.uFreq + f.phase) * f.uAmp, 0.16, 0.84);
+      const p = riverPoint(this.river, iCur, uCur);
+
+      if (p.x < b.left - margin || p.x > b.right + margin || p.y < b.top - margin || p.y > b.bottom + margin) {
+        continue;
+      }
+      if (p.w < 32) continue;
+
+      // Sample slightly ahead in the fish's swimming direction to orient the body
+      const dtStep = 0.2;
+      const burstActive = f.burstTimer > 0;
+      const iAhead = iCur + dtStep * (f.flow + (burstActive ? f.burstI : 0));
+      const uAhead = clamp(
+        f.u +
+          f.uOffset +
+          (burstActive ? dtStep * f.burstU : 0) +
+          Math.sin((t + dtStep) * f.uFreq + f.phase) * f.uAmp,
+        0.16,
+        0.84
+      );
+      const pAhead = riverPoint(this.river, iAhead, uAhead);
+
+      const hdx = pAhead.x - p.x;
+      const hdy = pAhead.y - p.y;
+      const hLen = Math.hypot(hdx, hdy) || 1;
+      const hx = hdx / hLen;
+      const hy = hdy / hLen;
+      const sx = -hy;
+      const sy = hx;
+
+      const wagFreq = f.tailFreq * (burstActive ? 1.85 : 1);
+      const wag = Math.sin(t * wagFreq + f.phase) * 0.28;
+      const depthPulse = 0.85 + 0.15 * Math.sin(t * 0.7 + f.phase);
+      const alpha = f.alpha * depthPulse;
+      const L = f.len;
+      const W = f.width;
+
+      const toWorld = (lx: number, ly: number): [number, number] => [
+        p.x + hx * lx + sx * ly,
+        p.y + hy * lx + sy * ly,
+      ];
+
+      // Soft outer halo for underwater depth
+      const [hNoseX, hNoseY] = toWorld(L * 0.52, 0);
+      const [hTailX, hTailY] = toWorld(-L * 0.62, wag * W * 1.4);
+      const [hSide1X, hSide1Y] = toWorld(L * 0.08, W * 1.35);
+      const [hSide2X, hSide2Y] = toWorld(L * 0.08, -W * 1.35);
+      g.moveTo(hNoseX, hNoseY);
+      g.quadraticCurveTo(hSide1X, hSide1Y, hTailX, hTailY);
+      g.quadraticCurveTo(hSide2X, hSide2Y, hNoseX, hNoseY);
+      g.fill({ color: FISH_COLOR, alpha: alpha * 0.42 });
+
+      // Main tapered fish body
+      const [noseX, noseY] = toWorld(L * 0.48, 0);
+      const [tailBaseX, tailBaseY] = toWorld(-L * 0.42, wag * W * 0.85);
+      const [body1X, body1Y] = toWorld(L * 0.1, W);
+      const [body2X, body2Y] = toWorld(L * 0.1, -W);
+      g.moveTo(noseX, noseY);
+      g.quadraticCurveTo(body1X, body1Y, tailBaseX, tailBaseY);
+      g.quadraticCurveTo(body2X, body2Y, noseX, noseY);
+      g.fill({ color: FISH_COLOR, alpha });
+
+      // Gentle wagging tail fin
+      const [fin1X, fin1Y] = toWorld(-L * 0.72, wag * W * 1.8 + W * 0.72);
+      const [fin2X, fin2Y] = toWorld(-L * 0.72, wag * W * 1.8 - W * 0.72);
+      g.moveTo(tailBaseX, tailBaseY);
+      g.lineTo(fin1X, fin1Y);
+      g.lineTo(fin2X, fin2Y);
+      g.closePath();
+      g.fill({ color: FISH_COLOR, alpha: alpha * 0.85 });
+    }
+  }
+
+  /**
+   * Draws subtle pulsing and sliding foam/highlight strokes along both riverbanks
+   * using river.left, river.right, and river.edge.
+   */
+  drawShoreline(g: Graphics, t: number, b: Bounds): void {
+    const { left, right, edge } = this.river;
+    const n = left.length;
+    const margin = 48;
+
+    const drawBank = (bank: Vec2[], edgeOffset: 0 | 1, sideSeed: number): void => {
+      for (let i = 1; i < n - 3; i += 2) {
+        const p0 = bank[i];
+        if (
+          p0.x < b.left - margin ||
+          p0.x > b.right + margin ||
+          p0.y < b.top - margin ||
+          p0.y > b.bottom + margin
+        ) {
+          continue;
+        }
+
+        // Break shoreline foam into organic, sliding patches
+        const patchWave = Math.sin(i * 0.72 - t * 0.55 + sideSeed);
+        if (patchWave < -0.15) continue;
+
+        const lap = 0.5 + 0.5 * Math.sin(t * 1.35 - i * 0.42 + sideSeed * 1.7);
+        const e0: RiverEdgePoint = edge[i * 2 + edgeOffset];
+        const e1: RiverEdgePoint = edge[(i + 1) * 2 + edgeOffset];
+        const e2: RiverEdgePoint = edge[(i + 2) * 2 + edgeOffset];
+
+        const inset0 = 2.0 + lap * 4.2;
+        const inset1 = 2.2 + (0.5 + 0.5 * Math.sin(t * 1.35 - (i + 1) * 0.42 + sideSeed * 1.7)) * 4.2;
+        const inset2 = 2.0 + (0.5 + 0.5 * Math.sin(t * 1.35 - (i + 2) * 0.42 + sideSeed * 1.7)) * 4.2;
+
+        // Outward normal is (nx, ny), so -nx, -ny moves inward onto the water surface
+        const x0 = p0.x - e0.nx * inset0;
+        const y0 = p0.y - e0.ny * inset0;
+        const x1 = bank[i + 1].x - e1.nx * inset1;
+        const y1 = bank[i + 1].y - e1.ny * inset1;
+        const x2 = bank[i + 2].x - e2.nx * inset2;
+        const y2 = bank[i + 2].y - e2.ny * inset2;
+
+        const alpha = clamp((patchWave + 0.15) * 0.24 * (0.55 + lap * 0.45), 0, 0.28);
+        g.moveTo(x0, y0);
+        g.quadraticCurveTo(x1, y1, x2, y2);
+        g.stroke({ color: PAL.water.light, width: 1.4, alpha, cap: 'round', join: 'round' });
+
+        if (lap > 0.58) {
+          const glintInset = inset1 + 2.4;
+          const gx0 = p0.x - e0.nx * (inset0 + 2.0);
+          const gy0 = p0.y - e0.ny * (inset0 + 2.0);
+          const gx1 = bank[i + 1].x - e1.nx * glintInset;
+          const gy1 = bank[i + 1].y - e1.ny * glintInset;
+          const gx2 = bank[i + 2].x - e2.nx * (inset2 + 2.0);
+          const gy2 = bank[i + 2].y - e2.ny * (inset2 + 2.0);
+          g.moveTo(gx0, gy0);
+          g.quadraticCurveTo(gx1, gy1, gx2, gy2);
+          g.stroke({
+            color: PAL.water.glint,
+            width: 0.9,
+            alpha: alpha * 0.65 * ((lap - 0.58) / 0.42),
+            cap: 'round',
+            join: 'round',
+          });
+        }
+      }
+    };
+
+    drawBank(left, 0, 0);
+    drawBank(right, 1, 2.3);
+  }
+
+  /**
+   * Draws V-shaped wakes and trailing ripples downstream of lily, reed, and river stone props.
+   */
+  drawWakes(g: Graphics, t: number, b: Bounds): void {
+    const margin = 48;
+    for (const w of this.wakes) {
+      if (
+        w.x < b.left - margin ||
+        w.x > b.right + margin ||
+        w.y < b.top - margin ||
+        w.y > b.bottom + margin
+      ) {
+        continue;
+      }
+
+      const pulse = 0.5 + 0.5 * Math.sin(t * 1.6 + w.phase);
+      const wakeLen = (14 + w.radius * 1.25) * (0.88 + pulse * 0.16);
+      const spread = w.radius * 0.95 + 5.5;
+      const baseAlpha = (0.14 + pulse * 0.1) * w.strength;
+
+      // Left & right V-wake arms curving gently downstream
+      for (const side of [-1, 1] as const) {
+        const sx = w.x + w.nx * side * (w.radius * 0.55) + w.fx * (w.radius * 0.15);
+        const sy = w.y + w.ny * side * (w.radius * 0.55) + w.fy * (w.radius * 0.15);
+        const cx = w.x + w.fx * (wakeLen * 0.48) + w.nx * side * (w.radius * 0.6 + spread * 0.38);
+        const cy = w.y + w.fy * (wakeLen * 0.48) + w.ny * side * (w.radius * 0.6 + spread * 0.38);
+        const ex = w.x + w.fx * wakeLen + w.nx * side * spread;
+        const ey = w.y + w.fy * wakeLen + w.ny * side * spread;
+
+        g.moveTo(sx, sy);
+        g.quadraticCurveTo(cx, cy, ex, ey);
+        g.stroke({
+          color: PAL.water.light,
+          width: 1.15,
+          alpha: baseAlpha,
+          cap: 'round',
+          join: 'round',
+        });
+      }
+
+      // Two staggered trailing ripple arcs drifting downstream behind the prop
+      for (let k = 0; k < 2; k++) {
+        const cycle = ((t * 0.42 + w.phase * 0.159 + k * 0.5) % 1 + 1) % 1;
+        const dist = w.radius * 0.5 + cycle * (13 + w.radius * 0.8);
+        const arcHalf = w.radius * (0.45 + cycle * 0.55);
+        const arcAlpha = Math.sin(cycle * Math.PI) * 0.2 * w.strength;
+        if (arcAlpha < 0.02) continue;
+
+        const ax = w.x + w.fx * dist;
+        const ay = w.y + w.fy * dist;
+        const p0x = ax - w.nx * arcHalf;
+        const p0y = ay - w.ny * arcHalf;
+        const p1x = ax + w.nx * arcHalf;
+        const p1y = ay + w.ny * arcHalf;
+        const ctrlX = ax + w.fx * (2.5 + cycle * 2.5);
+        const ctrlY = ay + w.fy * (2.5 + cycle * 2.5);
+
+        g.moveTo(p0x, p0y);
+        g.quadraticCurveTo(ctrlX, ctrlY, p1x, p1y);
+        g.stroke({
+          color: PAL.water.glint,
+          width: 0.95,
+          alpha: arcAlpha,
+          cap: 'round',
+        });
+      }
+    }
+  }
+}

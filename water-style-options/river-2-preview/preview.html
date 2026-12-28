@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Mosslight — Eastbrook (second river) preview</title>
+<style>
+  :root {
+    --bg: #f4f1e4;
+    --card: #fffdf6;
+    --ink: #2f3a24;
+    --muted: #5f6a4c;
+    --line: #d9d4bd;
+    --accent: #3d6b5a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.55 "Segoe UI", system-ui, sans-serif;
+    color: var(--ink);
+    background: var(--bg);
+  }
+  header {
+    padding: 30px 40px 20px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #eef3e4, #f4f1e4);
+  }
+  header h1 { margin: 0 0 6px; font-size: 27px; letter-spacing: 0.2px; }
+  header p { margin: 0; color: var(--muted); max-width: 980px; }
+  main { max-width: 1320px; margin: 0 auto; padding: 26px 40px 60px; }
+  .pick {
+    background: #e7f0e6;
+    border: 1px solid #b9cfc0;
+    border-left: 6px solid var(--accent);
+    border-radius: 10px;
+    padding: 14px 20px;
+    margin-bottom: 26px;
+  }
+  .pick strong { color: var(--accent); }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    margin-bottom: 26px;
+  }
+  .card canvas { display: block; width: 100%; height: auto; background: #faf6ea; }
+  .card .body { padding: 16px 22px 18px; }
+  .card h2 { margin: 0 0 4px; font-size: 19px; }
+  .card p { margin: 0; color: var(--muted); }
+  .tag {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: #e4ecdc;
+    color: var(--accent);
+    margin-bottom: 8px;
+  }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 26px; }
+  .ref { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+  .ref img { display: block; width: 100%; height: 150px; object-fit: contain; border-radius: 6px; background: #f2f0e4; }
+  .ref span { display: block; margin-top: 8px; font-size: 13px; color: var(--muted); }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .note { font-size: 13px; color: var(--muted); margin-top: 12px; }
+  @media (max-width: 850px) {
+    .row, .grid { grid-template-columns: 1fr; }
+    main { padding: 20px; }
+    header { padding: 24px 20px 16px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mosslight — “Eastbrook” second river preview</h1>
+  <p>Preview only. Nothing here is wired into the game yet, and the existing river is untouched. Eastbrook is a deliberately wider second river whose soft, borderless banks and water treatment mirror the in-game river in <code>src/terrain.ts</code> so it settles naturally into the Mosslight meadow.</p>
+</header>
+<main>
+  <div class="pick">
+    <strong>What to judge:</strong> Eastbrook is a broad, generous river — a 225–280 px channel for most of its run (the existing river in <code>src/world.ts</code> is 56–132 px), opening to a lily pool around 430 px wide. The hard sepia outline is gone: banks now use the same soft olive wash skirt, pale inner shallows, faint low-contrast shoreline and overhanging meadow grass tufts as the real in-game river, on gently sweeping curves with no corners or notch lines. Tell me what to keep or change before I touch <code>src/</code> or <code>assets/</code>.
+  </div>
+
+  <article class="card">
+    <canvas id="isolated" width="2400" height="1350" aria-label="Isolated Eastbrook river artwork"></canvas>
+    <div class="body">
+      <span class="tag">1 · isolated river</span>
+      <h2>Eastbrook — isolated asset look</h2>
+      <p>A broad S-curved ribbon on flat cream (≈270–315 px across its normal run, opening to a ≈480 px pool): no borderlines, just a soft olive wash edge, pale shallow rim, muted sea-green depth washes, sparse gentle ripple marks and a few weed patches.</p>
+    </div>
+  </article>
+
+  <article class="card">
+    <canvas id="mockup" width="2400" height="1500" aria-label="Eastbrook river in-scene mockup"></canvas>
+    <div class="body">
+      <span class="tag">2 · in-scene mockup</span>
+      <h2>Eastbrook — in a Mosslight meadow (mockup)</h2>
+      <p>The preview river composited with the real tree, bush, plant, stone and log sprites on Mosslight grass, with feathered grass-tuft banks, reeds and lily pads at the bank and in the widened pool.</p>
+    </div>
+  </article>
+
+  <div class="grid">
+    <div class="ref">
+      <img src="../../assets/tree-type1.png" alt="Original tree sprite anchor">
+      <span>Style anchor: tree-type1 — chunky sepia ink, simple shapes, soft wash fill.</span>
+    </div>
+    <div class="ref">
+      <img src="../../assets/stone1.png" alt="Original stone sprite anchor">
+      <span>Style anchor: stone1 — bold smooth outline and restrained interior marks.</span>
+    </div>
+    <div class="ref">
+      <img src="../current.jpg" alt="Current Mosslight river in-game">
+      <span>Current in-game river — the second river is meant to sit beside this look, not replace it.</span>
+    </div>
+  </div>
+
+  <p class="note">Preview only — nothing in <code>src/</code> or <code>assets/</code> has been changed. Image generation was unavailable (empty balance on the configured image model), so these previews were rendered locally with Canvas 2D using the project's art-style references, the real sprite files, and the in-game river recipe from <code>src/terrain.ts</code> / <code>src/palette.ts</code>.</p>
+</main>
+<script src="preview.js"></script>
+</body>
+</html>

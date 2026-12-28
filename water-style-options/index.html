@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mosslight — water style options</title>
+<style>
+  :root {
+    --bg: #f4f1e4;
+    --card: #fffdf6;
+    --ink: #2f3a24;
+    --muted: #5f6a4c;
+    --line: #d9d4bd;
+    --accent: #3d6b5a;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.55 "Segoe UI", system-ui, sans-serif;
+    color: var(--ink);
+    background: var(--bg);
+  }
+  header {
+    padding: 34px 40px 22px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #eef3e4, #f4f1e4);
+  }
+  header h1 { margin: 0 0 6px; font-size: 28px; letter-spacing: 0.2px; }
+  header p { margin: 0; color: var(--muted); max-width: 900px; }
+  main { max-width: 1180px; margin: 0 auto; padding: 28px 40px 70px; }
+  .pick {
+    background: #e7f0e6;
+    border: 1px solid #b9cfc0;
+    border-left: 6px solid var(--accent);
+    border-radius: 10px;
+    padding: 16px 20px;
+    margin-bottom: 30px;
+  }
+  .pick strong { color: var(--accent); }
+  .current {
+    display: grid;
+    grid-template-columns: 300px 1fr;
+    gap: 22px;
+    align-items: center;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 34px;
+  }
+  .current img { width: 100%; max-height: 420px; object-fit: cover; object-position: 50% 38%; border-radius: 8px; display: block; }
+  .current h2 { margin: 0 0 6px; font-size: 19px; }
+  .current p { margin: 0 0 6px; color: var(--muted); }
+  h2.section { font-size: 20px; margin: 0 0 16px; }
+  .grid { display: grid; gap: 22px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    overflow: hidden;
+    display: grid;
+    grid-template-columns: 1.25fr 1fr;
+    min-height: 300px;
+  }
+  .card.flip { grid-template-columns: 1fr 1.25fr; }
+  .card.flip .art { order: 2; }
+  .art {
+    background: #e9e4d0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 300px;
+  }
+  .art img { width: 100%; height: 100%; max-height: 760px; object-fit: cover; display: block; }
+  .art.two { display: grid; grid-template-columns: 1.25fr 1fr; gap: 2px; background: #d9d4bd; }
+  .art.two img { height: 100%; object-fit: cover; }
+  .body { padding: 20px 24px; display: flex; flex-direction: column; gap: 8px; }
+  .tag {
+    align-self: flex-start;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: #e4ecdc;
+    color: var(--accent);
+  }
+  .tag.best { background: #f5e3c2; color: #7a5312; }
+  .card h3 { margin: 0; font-size: 19px; }
+  .src { font-size: 12.5px; color: #7b836a; margin: 0; }
+  .src a { color: var(--accent); }
+  .body p { margin: 0; }
+  .lab { font-weight: 700; color: var(--ink); }
+  .body ul { margin: 0; padding-left: 18px; color: var(--muted); }
+  .body ul li { margin-bottom: 2px; }
+  .detail {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+    align-items: center;
+    margin-top: 8px;
+    background: #f1efe1;
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .detail img { width: 100%; max-height: 240px; object-fit: cover; border-radius: 6px; display: block; }
+  .detail span { font-size: 13px; color: var(--muted); }
+  footer { margin-top: 36px; color: var(--muted); font-size: 13px; }
+  @media (max-width: 860px) {
+    .card, .card.flip { grid-template-columns: 1fr; }
+    .card.flip .art { order: 0; }
+    .current { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Mosslight — water style options</h1>
+  <p>Reference water treatments from games and illustration in a similar hand-drawn, cosy, top-down style. Look them over and tell me which direction you want — I'll then build the river (and the animated shimmer) to match.</p>
+</header>
+<main>
+
+  <div class="pick">
+    <strong>My pick: Option 1 (Wytchwood)</strong> — it is the closest cousin to Mosslight's own art: ink outlines, muted mossy/olive land, soft painterly fills. Its water adds <em>hand-inked pale ripple curls + shallow-water bands</em> in a slightly richer blue-green, which would sit naturally next to your imported plants and stones. A light touch of Option 2's bright waterline ribbon would sharpen the bank edge.
+  </div>
+
+  <div class="current">
+    <img src="current.jpg" alt="Current Mosslight river">
+    <div>
+      <h2>Right now</h2>
+      <p>A flat pale blue-teal fill with soft light/dark blobs and thin horizontal ripple dashes, plus a pale band along the shore. It reads calm and clean, but a bit flat and "digital" next to the ink-outlined sprites.</p>
+      <p class="src">Mosslight, current river (in-game screenshot)</p>
+    </div>
+  </div>
+
+  <h2 class="section">The options</h2>
+  <div class="grid">
+
+    <article class="card flip">
+      <div class="art"><img src="01-wytchwood.jpg" alt="Wytchwood water"></div>
+      <div class="body">
+        <span class="tag best">Option 1 · closest match</span>
+        <h3>Wytchwood — inked turquoise shallows</h3>
+        <p class="src"><a href="https://store.steampowered.com/app/729000/">Wytchwood</a> (Steam screenshot)</p>
+        <p><span class="lab">What stands out:</span> rich sea-green / turquoise water covered in delicate pale ink linework — looping caustic cells, spiral curl ripples, wave arcs — with painted bands of lighter shallow water and floating weed patches.</p>
+        <p><span class="lab">How it maps to Mosslight:</span> keep the palette a touch greener than pure turquoise so it belongs to the olive meadow; bake the pale ripple curls and shore bands into the terrain, then animate a slow drift / hand-drawn "boil" on the highlight layer.</p>
+        <div class="detail">
+          <img src="01b-wytchwood-detail.jpg" alt="Wytchwood detail">
+          <span>Detail: the ripple language is mostly short curved pen strokes and little spiral curls, not straight dashes.</span>
+        </div>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="art"><img src="02-cozygrove.jpg" alt="Cozy Grove water"></div>
+      <div class="body">
+        <span class="tag">Option 2 · clean &amp; graphic</span>
+        <h3>Cozy Grove — flat teal + bright shoreline ribbon</h3>
+        <p class="src"><a href="https://store.steampowered.com/app/1458100/">Cozy Grove</a> (Steam screenshot)</p>
+        <p><span class="lab">What stands out:</span> one confident teal fill, a crisp pale-aqua waterline hugging the shore, a couple of flat darker-teal cloud shadows, and small clustered ring/bubble ripples drawn with thin white loops.</p>
+        <p><span class="lab">How it maps to Mosslight:</span> the cheapest to build and the most readable from the default camera. The bright shoreline ribbon would give the river a much cleaner edge than today's soft band, and the ring ripples can pulse gently around lily pads and stones.</p>
+      </div>
+    </article>
+
+    <article class="card flip">
+      <div class="art"><img src="03-bearbreakfast.jpg" alt="Bear and Breakfast lake"></div>
+      <div class="body">
+        <span class="tag">Option 3 · moody ink &amp; wash</span>
+        <h3>Bear and Breakfast — deep ink lake</h3>
+        <p class="src"><a href="https://store.steampowered.com/app/1136370/">Bear and Breakfast</a> (Steam screenshot)</p>
+        <p><span class="lab">What stands out:</span> heavy black ink contour on the bank, deep muted blue-teal water with a subtle mottled wash, and only sparse pale brush-squiggle highlights. Very quiet, very inky.</p>
+        <p><span class="lab">How it maps to Mosslight:</span> the most painterly and the boldest ink edge — it would darken the scene and pull focus toward the river. Fits the line-art side of the game, though it is less "sunny meadow" than the current look.</p>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="art"><img src="04-acnh.jpg" alt="Animal Crossing New Horizons pond"></div>
+      <div class="body">
+        <span class="tag">Option 4 · bright &amp; playful</span>
+        <h3>Animal Crossing: New Horizons — saturated pop-teal pond</h3>
+        <p class="src">Animal Crossing: New Horizons player pond design (<em>Little Stone Bridge</em>, MA-1378-6487-0934), via Google Images</p>
+        <p><span class="lab">What stands out:</span> luminous cyan/turquoise water, crisp clusters of white ripple strokes and sparkle marks, and stepping stones / flowers breaking up the surface.</p>
+        <p><span class="lab">How it maps to Mosslight:</span> the most vibrant option — would make water the brightest thing on screen. Fun, but the saturation is a bit louder than the game's muted olive palette.</p>
+      </div>
+    </article>
+
+    <article class="card flip">
+      <div class="art two">
+        <img src="05a-watercolor-stream.jpg" alt="Watercolour river and rock pool">
+        <img src="05b-watercolor-cascade.jpg" alt="Pen and ink with watercolour stream">
+      </div>
+      <div class="body">
+        <span class="tag">Option 5 · storybook watercolour</span>
+        <h3>Naturalist watercolour &amp; pen-and-ink wash</h3>
+        <p class="src">“River, Waterfall and Rock Pool” watercolour (Carrie McKenzie, Skillshare) · “Cascading Waters”, pen &amp; ink with watercolour on rice paper — both via Google Images</p>
+        <p><span class="lab">What stands out:</span> transparent washes pooling from deep green to butter-yellow, white paper glints for riffles, and ink / coloured-pencil line over rock and bank. Organic, textured, no hard graphic shapes.</p>
+        <p><span class="lab">How it maps to Mosslight:</span> keep the river shape soft and painterly — layered translucent colour blooms, sun-warmed yellow-green shallows, and flecks of white highlight instead of symbols. More work to nail procedurally, but the most "hand-painted meadow" feeling.</p>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="art"><img src="06-witchwoods.jpg" alt="Little Witch in the Woods water"></div>
+      <div class="body">
+        <span class="tag">Option 6 · soft pastel</span>
+        <h3>Little Witch in the Woods — pale powder-blue pond</h3>
+        <p class="src"><a href="https://store.steampowered.com/app/1594940/">Little Witch in the Woods</a> (Steam screenshot)</p>
+        <p><span class="lab">What stands out:</span> very light pastel-blue water with white sparkle strokes and a frothy pale rim where it meets the rocks. Low contrast, gentle, dreamy.</p>
+        <p><span class="lab">How it maps to Mosslight:</span> closest to the value (lightness) of the current river, so it is the least disruptive swap — just adds sparkle and a soft foam rim. Tends to wash out next to the bright green meadow.</p>
+      </div>
+    </article>
+
+  </div>
+
+  <footer>
+    Reference images are shown here only as style direction; nothing is copied into the game. Tell me a favourite (or a mix, e.g. “Option 1 with Option 2's shoreline”) and I'll redo the water in <code>src/terrain.js</code> and the animated layer to match.
+  </footer>
+</main>
+</body>
+</html>

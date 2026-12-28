@@ -1,0 +1,527 @@
+import { expect, test, type Page } from '@playwright/test';
+
+interface GameDebugHandle {
+  app: {
+    renderer: {
+      width: number;
+      height: number;
+      gl?: WebGLRenderingContext | WebGL2RenderingContext;
+    };
+  };
+  world: {
+    props: unknown[];
+    start: { x: number; y: number };
+    river: { center: Array<{ x: number; y: number }> };
+    mask: { at: (x: number, y: number) => boolean };
+  };
+  cam: {
+    x: number;
+    y: number;
+    zoom: number;
+    viewW: number;
+    viewH: number;
+    chillFactor: number;
+  };
+  character: {
+    x: number;
+    y: number;
+    hopZ: number;
+    state: 'idle' | 'walk' | 'wave' | 'sit';
+    facing: string;
+  };
+  boat: {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    occupied: boolean;
+    steering: boolean;
+    atEdge: boolean;
+    canBoard: boolean;
+    canExit: boolean;
+  };
+  ripples: unknown[];
+  timeCycle: {
+    phase: 'morning' | 'afternoon' | 'evening' | 'night';
+    paused: boolean;
+  };
+  audio: {
+    isMuted: () => boolean;
+    isFootstepsEnabled: () => boolean;
+    getVolume: (bus: 'master' | 'music' | 'ambience' | 'sfx') => number;
+  };
+}
+
+interface GameSession {
+  errors: string[];
+}
+
+async function openGame(page: Page): Promise<GameSession> {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+  page.on('console', (msg) => {
+    if (msg.type() !== 'error') return;
+    const locUrl = msg.location()?.url ?? '';
+    if (locUrl.endsWith('/favicon.ico')) return;
+    errors.push(`console.error: ${msg.text()}${locUrl ? ` (${locUrl})` : ''}`);
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400 && !res.url().endsWith('/favicon.ico')) {
+      errors.push(`http ${res.status()}: ${res.url()}`);
+    }
+  });
+
+  await page.goto('/');
+  await page.waitForFunction(() => {
+    const boot = document.getElementById('boot');
+    const game = (window as unknown as { __game?: GameDebugHandle }).__game;
+    return Boolean(boot?.classList.contains('done') && game?.app?.renderer);
+  });
+
+  return { errors };
+}
+
+async function readGameState(page: Page): Promise<{
+  charX: number;
+  charY: number;
+  hopZ: number;
+  charState: string;
+  camX: number;
+  camY: number;
+  camZoom: number;
+  phase: string;
+  paused: boolean;
+  propCount: number;
+  rippleCount: number;
+  hasWebGL: boolean;
+  canvasWidth: number;
+  canvasHeight: number;
+  muted: boolean;
+  footsteps: boolean;
+  masterVolume: number;
+}> {
+  return page.evaluate(() => {
+    const g = (window as unknown as { __game: GameDebugHandle }).__game;
+    const canvas = document.getElementById('game') as HTMLCanvasElement;
+    return {
+      charX: g.character.x,
+      charY: g.character.y,
+      hopZ: g.character.hopZ,
+      charState: g.character.state,
+      camX: g.cam.x,
+      camY: g.cam.y,
+      camZoom: g.cam.zoom,
+      phase: g.timeCycle.phase,
+      paused: g.timeCycle.paused,
+      propCount: g.world.props.length,
+      rippleCount: g.ripples.length,
+      hasWebGL: Boolean(g.app.renderer.gl),
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      muted: g.audio.isMuted(),
+      footsteps: g.audio.isFootstepsEnabled(),
+      masterVolume: g.audio.getVolume('master'),
+    };
+  });
+}
+
+async function waitForFrames(page: Page, count = 2): Promise<void> {
+  await page.evaluate(
+    (frames) =>
+      new Promise<void>((resolve) => {
+        let remaining = frames;
+        const step = () => {
+          remaining -= 1;
+          if (remaining <= 0) resolve();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+    count
+  );
+}
+
+async function enterMeadow(page: Page): Promise<void> {
+  const mainMenu = page.locator('.main-menu');
+  await mainMenu.locator('.main-menu__start').click();
+  await expect(mainMenu).toHaveClass(/is-hidden/);
+  await expect(mainMenu).toHaveAttribute('aria-hidden', 'true');
+  await expect(page.locator('.time-capsule')).not.toHaveClass(/is-hidden/);
+  await waitForFrames(page, 2);
+}
+
+test.describe('Mosslight browser suite', () => {
+  test('boots WebGL canvas, loads main menu, and enters the meadow', async ({ page }) => {
+    const session = await openGame(page);
+
+    const canvas = page.locator('#game');
+    await expect(canvas).toBeVisible();
+    const box = await canvas.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBe(1280);
+    expect(box!.height).toBe(720);
+
+    const mainMenu = page.getByRole('dialog', { name: 'Main Menu' });
+    await expect(mainMenu).toBeVisible();
+    await expect(mainMenu).not.toHaveClass(/is-hidden/);
+    await expect(page.locator('.time-capsule')).toHaveClass(/is-hidden/);
+    await expect(page.locator('.hud-settings-btn')).toHaveClass(/is-hidden/);
+
+    const portraitReady = await page
+      .locator('.main-menu__portrait')
+      .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
+    expect(portraitReady).toBe(true);
+
+    const initial = await readGameState(page);
+    expect(initial.hasWebGL).toBe(true);
+    expect(initial.propCount).toBeGreaterThan(100);
+    expect(initial.canvasWidth).toBeGreaterThan(0);
+    expect(initial.canvasHeight).toBeGreaterThan(0);
+
+    const menuShot = await canvas.screenshot();
+    await enterMeadow(page);
+    await expect(page.locator('.hud-settings-btn')).toBeVisible();
+    await expect(page.locator('.time-capsule__label')).toHaveText('morning');
+
+    const playingShot = await canvas.screenshot();
+    expect(playingShot.byteLength).toBeGreaterThan(10_000);
+    expect(playingShot.equals(menuShot)).toBe(false);
+    expect(session.errors).toEqual([]);
+  });
+
+  test('supports walking, waving, and sitting emotes with camera zoom', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const beforeWalk = await readGameState(page);
+
+    await page.keyboard.down('d');
+    await expect
+      .poll(async () => (await readGameState(page)).charX)
+      .toBeGreaterThan(beforeWalk.charX + 20);
+    await page.keyboard.up('d');
+
+    await page.keyboard.down('w');
+    await expect
+      .poll(async () => (await readGameState(page)).charY)
+      .toBeLessThan(beforeWalk.charY - 15);
+    await page.keyboard.up('w');
+
+    // Wave emote ('e')
+    await page.keyboard.press('e');
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('wave');
+
+    // Sit toggle ('c') hides HUD and zooms camera in toward 2.2x
+    await page.keyboard.press('c');
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('sit');
+    await expect(page.locator('.time-capsule')).toHaveClass(/is-hidden/);
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeGreaterThan(1.3);
+
+    // Stand back up ('c') restores idle state and HUD
+    await page.keyboard.press('c');
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('idle');
+    await expect(page.locator('.time-capsule')).not.toHaveClass(/is-hidden/);
+    expect(session.errors).toEqual([]);
+  });
+
+  test('cycles time of day, pauses cycle, and adjusts camera zoom/pan', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const canvas = page.locator('#game');
+    const capsule = page.locator('.time-capsule');
+    const label = page.locator('.time-capsule__label');
+
+    await expect(capsule).toHaveAttribute('data-phase', 'morning');
+    const morningShot = await canvas.screenshot();
+
+    for (const nextPhase of ['afternoon', 'evening', 'night', 'morning'] as const) {
+      await page.keyboard.press('t');
+      await expect(capsule).toHaveAttribute('data-phase', nextPhase);
+      await expect(label).toHaveText(nextPhase);
+      if (nextPhase === 'night') {
+        await waitForFrames(page, 2);
+        const nightShot = await canvas.screenshot();
+        expect(nightShot.equals(morningShot)).toBe(false);
+      }
+    }
+
+    // Pause and resume time-of-day cycle ('p')
+    await page.keyboard.press('p');
+    await expect.poll(async () => (await readGameState(page)).paused).toBe(true);
+    await page.keyboard.press('p');
+    await expect.poll(async () => (await readGameState(page)).paused).toBe(false);
+
+    // Wheel zoom in then out within [1.5, 1.8] and drag pan
+    await page.mouse.move(640, 360);
+    await page.mouse.wheel(0, -450);
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeGreaterThan(1.65);
+    const zoomedIn = (await readGameState(page)).camZoom;
+    await page.mouse.wheel(0, 320);
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeLessThan(zoomedIn - 0.05);
+
+    const beforePan = await readGameState(page);
+    await page.mouse.move(640, 360);
+    await page.mouse.down();
+    await page.mouse.move(500, 300, { steps: 6 });
+    await page.mouse.up();
+    await expect
+      .poll(async () => {
+        const afterPan = await readGameState(page);
+        return Math.hypot(afterPan.camX - beforePan.camX, afterPan.camY - beforePan.camY);
+      })
+      .toBeGreaterThan(15);
+
+    expect(session.errors).toEqual([]);
+  });
+
+  test('navigates pause menu, settings controls, and return to main menu', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    await page.locator('.hud-settings-btn').click();
+    const pauseMenu = page.locator('.pause-menu');
+    await expect(pauseMenu).toBeVisible();
+    await expect(pauseMenu).not.toHaveClass(/is-hidden/);
+    await expect(page.locator('.time-capsule')).toHaveClass(/is-hidden/);
+
+    await pauseMenu.getByRole('button', { name: 'Settings' }).click();
+    const settingsMenu = page.locator('.settings-menu');
+    await expect(settingsMenu).toBeVisible();
+    await expect(settingsMenu).not.toHaveClass(/is-hidden/);
+
+    const footstepsBtn = settingsMenu.getByRole('button', { name: 'Toggle footsteps sound' });
+    const muteBtn = settingsMenu.getByRole('button', { name: 'Toggle mute audio' });
+    const freezeTimeBtn = settingsMenu.getByRole('button', { name: 'Toggle freeze time of day' });
+    const masterSlider = settingsMenu.locator('input[type="range"]').first();
+
+    await expect(settingsMenu.locator('.settings-menu__guide')).toBeVisible();
+
+    const initial = await readGameState(page);
+    await footstepsBtn.click();
+    await muteBtn.click();
+    await freezeTimeBtn.click();
+    await masterSlider.fill('40');
+    await masterSlider.dispatchEvent('input');
+
+    const updated = await readGameState(page);
+    expect(updated.footsteps).toBe(!initial.footsteps);
+    expect(updated.muted).toBe(!initial.muted);
+    expect(updated.paused).toBe(!initial.paused);
+    expect(updated.masterVolume).toBeCloseTo(0.4, 2);
+
+    // Reload and verify audio preferences & volume persisted in localStorage
+    await page.reload();
+    await page.waitForFunction(() => {
+      const boot = document.getElementById('boot');
+      const game = (window as unknown as { __game?: GameDebugHandle }).__game;
+      return Boolean(boot?.classList.contains('done') && game?.app?.renderer);
+    });
+    const reloaded = await readGameState(page);
+    expect(reloaded.footsteps).toBe(updated.footsteps);
+    expect(reloaded.muted).toBe(updated.muted);
+    expect(reloaded.masterVolume).toBeCloseTo(0.4, 2);
+
+    await enterMeadow(page);
+    await page.locator('.hud-settings-btn').click();
+    await pauseMenu.getByRole('button', { name: 'Settings' }).click();
+
+    await settingsMenu.getByRole('button', { name: 'Back' }).click();
+    await expect(pauseMenu).not.toHaveClass(/is-hidden/);
+    await expect(settingsMenu).toHaveClass(/is-hidden/);
+
+    await pauseMenu.getByRole('button', { name: 'Continue' }).click();
+    await expect(pauseMenu).toHaveClass(/is-hidden/);
+    await expect(page.locator('.time-capsule')).not.toHaveClass(/is-hidden/);
+
+    await page.keyboard.press('Escape');
+    await expect(pauseMenu).not.toHaveClass(/is-hidden/);
+    await pauseMenu.getByRole('button', { name: 'Main Menu' }).click();
+    await expect(page.locator('.main-menu')).not.toHaveClass(/is-hidden/);
+    await expect(pauseMenu).toHaveClass(/is-hidden/);
+
+    expect(session.errors).toEqual([]);
+  });
+
+  test('locks sit zoom at 1.8, hides both HUD elements, drifts smoothly, and restores prior zoom', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    // Scroll to an intermediate zoom (~1.57) before sitting
+    await page.mouse.move(640, 360);
+    await page.mouse.wheel(0, -300);
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeGreaterThan(1.48);
+    await page.waitForTimeout(350);
+    const preSitZoom = (await readGameState(page)).camZoom;
+    expect(preSitZoom).toBeLessThan(1.75);
+
+    // Sit via 'c': both HUD elements hide, zoom smoothly reaches 1.8, chillFactor -> ~1
+    await page.keyboard.press('c');
+    await expect(page.locator('.time-capsule')).toHaveClass(/is-hidden/);
+    await expect(page.locator('.hud-settings-btn')).toHaveClass(/is-hidden/);
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeGreaterThan(1.77);
+
+    const driftStart = await readGameState(page);
+    await page.waitForTimeout(1600);
+    const driftNext = await readGameState(page);
+    expect(Math.hypot(driftNext.camX - driftStart.camX, driftNext.camY - driftStart.camY)).toBeGreaterThan(2);
+
+    // Wheel scroll while seated must stay locked near 1.8
+    await page.mouse.wheel(0, 800);
+    await page.waitForTimeout(350);
+    expect((await readGameState(page)).camZoom).toBeGreaterThan(1.77);
+
+    // Stand up via 'c': both HUD elements return, zoom restores to preSitZoom, scroll unlocks
+    await page.keyboard.press('c');
+    await expect(page.locator('.time-capsule')).not.toHaveClass(/is-hidden/);
+    await expect(page.locator('.hud-settings-btn')).not.toHaveClass(/is-hidden/);
+    await expect
+      .poll(async () => Math.abs((await readGameState(page)).camZoom - preSitZoom))
+      .toBeLessThan(0.05);
+
+    await page.mouse.wheel(0, -300);
+    await expect
+      .poll(async () => (await readGameState(page)).camZoom)
+      .toBeGreaterThan(preSitZoom + 0.1);
+
+    expect(session.errors).toEqual([]);
+  });
+
+  test('supports bunny hop, tap-to-ripple on water, and tap-to-wave on character', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    // Spacebar hop lifts hopZ above 0 then lands cleanly back at 0
+    await page.keyboard.press(' ');
+    await expect.poll(async () => (await readGameState(page)).hopZ).toBeGreaterThan(5);
+    await expect.poll(async () => (await readGameState(page)).hopZ).toBe(0);
+
+    // Hopping while seated smoothly exits Chill Mode
+    await page.keyboard.press('c');
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('sit');
+    await page.keyboard.press(' ');
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('idle');
+    await expect.poll(async () => (await readGameState(page)).hopZ).toBe(0);
+
+    // Let camera settle after standing up, then click directly on the bunny to trigger wave
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeLessThan(1.05);
+    const bunnyScreen = await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      return {
+        sx: g.cam.viewW / 2 + (g.character.x - g.cam.x) * g.cam.zoom,
+        sy: g.cam.viewH / 2 + (g.character.y - 24 - g.cam.y) * g.cam.zoom,
+        camX: g.cam.x,
+        camY: g.cam.y,
+      };
+    });
+    await page.mouse.click(bunnyScreen.sx, bunnyScreen.sy);
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('wave');
+    const afterBunnyTap = await readGameState(page);
+    expect(Math.hypot(afterBunnyTap.camX - bunnyScreen.camX, afterBunnyTap.camY - bunnyScreen.camY)).toBeLessThan(2);
+
+    // Find a visible river point in screen space and click it to spawn water ripples
+    const riverTap = await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      for (const pt of g.world.river.center) {
+        if (!g.world.mask.at(pt.x, pt.y)) continue;
+        const sx = g.cam.viewW / 2 + (pt.x - g.cam.x) * g.cam.zoom;
+        const sy = g.cam.viewH / 2 + (pt.y - g.cam.y) * g.cam.zoom;
+        if (sx > 80 && sx < g.cam.viewW - 80 && sy > 80 && sy < g.cam.viewH - 80) {
+          return { sx, sy, beforeRipples: g.ripples.length };
+        }
+      }
+      return null;
+    });
+    expect(riverTap).not.toBeNull();
+    await page.mouse.click(riverTap!.sx, riverTap!.sy);
+    await expect
+      .poll(async () => (await readGameState(page)).rippleCount)
+      .toBeGreaterThanOrEqual(riverTap!.beforeRipples + 2);
+
+    expect(session.errors).toEqual([]);
+  });
+
+  test('boat boarding, steering, edge-only exit, and popup button', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const promptBtn = page.locator('.boat-prompt-btn');
+    await expect(promptBtn).toHaveClass(/is-hidden/);
+
+    // Walk left toward the boat anchored at the river edge
+    await page.keyboard.down('a');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.canBoard)
+      )
+      .toBe(true);
+    await page.keyboard.up('a');
+
+    await expect(promptBtn).not.toHaveClass(/is-hidden/);
+    await expect(promptBtn).toContainText('Enter Boat');
+
+    // Press E to enter the boat
+    await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.occupied)
+      )
+      .toBe(true);
+
+    // Steer into the middle of the river; exit option must disappear
+    await page.keyboard.down('a');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.atEdge)
+      )
+      .toBe(false);
+    await page.keyboard.up('a');
+
+    await expect(promptBtn).toHaveClass(/is-hidden/);
+
+    // Pressing E in the middle of the river must NOT exit the boat
+    await page.keyboard.press('e');
+    await waitForFrames(page, 4);
+    const midOccupied = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.boat.occupied
+    );
+    expect(midOccupied).toBe(true);
+
+    // Steer back to the river edge; Exit Boat prompt appears and E / click exits onto land
+    await page.keyboard.down('d');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.canExit)
+      )
+      .toBe(true);
+    await page.keyboard.up('d');
+
+    await expect(promptBtn).not.toHaveClass(/is-hidden/);
+    await expect(promptBtn).toContainText('Exit Boat');
+
+    await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const g = (window as unknown as { __game: GameDebugHandle }).__game;
+          return {
+            occupied: g.boat.occupied,
+            charState: g.character.state,
+            inWater: g.world.mask.at(g.character.x, g.character.y),
+          };
+        })
+      )
+      .toEqual({ occupied: false, charState: 'idle', inWater: false });
+
+    // Mobile/popup button click can also board the boat
+    await expect(promptBtn).toContainText('Enter Boat');
+    await promptBtn.click();
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.occupied)
+      )
+      .toBe(true);
+
+    expect(session.errors).toEqual([]);
+  });
+});
