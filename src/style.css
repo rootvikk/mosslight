@@ -644,8 +644,8 @@ html, body {
 
 .touch-pad {
   position: relative;
-  width: 88px;
-  height: 88px;
+  width: 108px;
+  height: 108px;
   border-radius: 50%;
   background: var(--hud-pad-bg);
   border: 3px solid var(--hud-ring);
@@ -658,8 +658,8 @@ html, body {
 }
 
 .touch-pad__knob {
-  width: 34px;
-  height: 34px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   background: var(--hud-knob-bg);
   border: 2.5px solid var(--hud-knob-border);
@@ -669,16 +669,16 @@ html, body {
 
 .touch-actions {
   position: relative;
-  width: 118px;
-  height: 118px;
+  width: 156px;
+  height: 156px;
   pointer-events: none;
 }
 
 .touch-action-btn {
   position: absolute;
   appearance: none;
-  width: 46px;
-  height: 46px;
+  width: 64px;
+  height: 64px;
   padding: 0;
   border-radius: 999px;
   border: 3.5px solid var(--hud-ring);
@@ -701,30 +701,30 @@ html, body {
 .touch-action-btn--hop {
   right: 0;
   bottom: 0;
-  width: 54px;
-  height: 54px;
+  width: 72px;
+  height: 72px;
 }
 
 .touch-action-btn--wave {
-  right: 66px;
+  right: 86px;
   bottom: 6px;
 }
 
 .touch-action-btn--sit {
   right: 4px;
-  bottom: 66px;
+  bottom: 86px;
 }
 
 .touch-action-btn__icon {
-  width: 24px;
-  height: 24px;
+  width: 32px;
+  height: 32px;
   display: block;
   pointer-events: none;
 }
 
 .touch-action-btn--hop .touch-action-btn__icon {
-  width: 28px;
-  height: 28px;
+  width: 36px;
+  height: 36px;
 }
 
 .touch-action-btn:hover {
@@ -808,7 +808,7 @@ html, body {
 
 @media (pointer: coarse) {
   .boat-prompt-btn {
-    bottom: 84px;
+    bottom: 102px;
     padding: 11px 20px;
     font-size: 15px;
   }
@@ -819,7 +819,7 @@ html, body {
 }
 
 .has-touch-ui .boat-prompt-btn {
-  bottom: 84px;
+  bottom: 102px;
   padding: 11px 20px;
   font-size: 15px;
 }

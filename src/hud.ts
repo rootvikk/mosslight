@@ -275,7 +275,7 @@ export class TouchControls {
     this.knob.className = 'touch-pad__knob';
     pad.appendChild(this.knob);
 
-    const maxR = 28;
+    const maxR = 35;
     const updatePad = (clientX: number, clientY: number) => {
       const rect = pad.getBoundingClientRect();
       const cx = rect.left + rect.width * 0.5;
