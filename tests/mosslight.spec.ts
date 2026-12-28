@@ -525,3 +525,83 @@ test.describe('Mosslight browser suite', () => {
     expect(session.errors).toEqual([]);
   });
 });
+
+test.describe('Mosslight mobile touch UI', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test('renders icon-only phase-synced medallions and handles Hop, Wave, and Sit toggle', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const touchControls = page.locator('.touch-controls');
+    await page.evaluate(() => {
+      window.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }));
+    });
+    await expect(touchControls).not.toHaveClass(/is-hidden/);
+    await expect(touchControls).toHaveAttribute('data-phase', 'morning');
+
+    const hopBtn = touchControls.getByRole('button', { name: 'Hop' });
+    const waveBtn = touchControls.getByRole('button', { name: 'Wave' });
+    const sitBtn = touchControls.getByRole('button', { name: 'Sit' });
+
+    await expect(hopBtn).toBeVisible();
+    await expect(waveBtn).toBeVisible();
+    await expect(sitBtn).toBeVisible();
+    expect(await hopBtn.textContent()).toBe('');
+    expect(await waveBtn.textContent()).toBe('');
+    expect(await sitBtn.textContent()).toBe('');
+    await expect(sitBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Hop action lifts hopZ and returns cleanly to 0
+    await hopBtn.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true });
+    await hopBtn.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true });
+    await expect.poll(async () => (await readGameState(page)).hopZ).toBeGreaterThan(5);
+    await expect.poll(async () => (await readGameState(page)).hopZ).toBe(0);
+
+    // Wave action enters wave emote
+    await waveBtn.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true });
+    await waveBtn.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true });
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('wave');
+
+    // Sit toggles Chill Mode and syncs active button state
+    await sitBtn.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true });
+    await sitBtn.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true });
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('sit');
+    await expect(sitBtn).toHaveClass(/is-active/);
+    await expect(sitBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // Stand back up clears active state
+    await sitBtn.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true });
+    await sitBtn.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true });
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('idle');
+    await expect(sitBtn).not.toHaveClass(/is-active/);
+    await expect(sitBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Time-of-day cycling updates phase attribute on touch controls and boat prompt
+    const boatPrompt = page.locator('.boat-prompt-btn');
+    for (const nextPhase of ['afternoon', 'evening', 'night', 'morning'] as const) {
+      await page.keyboard.press('t');
+      await expect(touchControls).toHaveAttribute('data-phase', nextPhase);
+      await expect(boatPrompt).toHaveAttribute('data-phase', nextPhase);
+    }
+
+    // Walking near the river bank reveals Enter Boat above the touch arc without overlap
+    await page.keyboard.down('a');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.canBoard)
+      )
+      .toBe(true);
+    await page.keyboard.up('a');
+    await expect(boatPrompt).not.toHaveClass(/is-hidden/);
+
+    const [boatBox, waveBox] = await Promise.all([boatPrompt.boundingBox(), waveBtn.boundingBox()]);
+    expect(boatBox).not.toBeNull();
+    expect(waveBox).not.toBeNull();
+    const overlapsHoriz = boatBox!.x < waveBox!.x + waveBox!.width && boatBox!.x + boatBox!.width > waveBox!.x;
+    const overlapsVert = boatBox!.y < waveBox!.y + waveBox!.height && boatBox!.y + boatBox!.height > waveBox!.y;
+    expect(overlapsHoriz && overlapsVert).toBe(false);
+
+    expect(session.errors).toEqual([]);
+  });
+});

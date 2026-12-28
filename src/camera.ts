@@ -21,7 +21,10 @@ const WALK_ZOOM_OUT_RATE = 4.6;
 const CHILL_BLEND_IN_RATE = 1.8;
 const CHILL_BLEND_OUT_RATE = 3.5;
 const WALK_CHILL_BLEND_OUT_RATE = 6;
-const SIT_FOCUS_OFFSET_Y = -22;
+const SIT_FOCUS_OFFSET_Y = 0;
+const MAX_PAN_X = 320;
+const MAX_PAN_Y = 240;
+const PAN_VIEWPORT_FRACTION = 0.72;
 
 export class Camera {
   readonly world: World;
@@ -52,7 +55,7 @@ export class Camera {
     this.viewW = viewW;
     this.viewH = viewH;
     this.x = world.start?.x ?? world.W / 2;
-    this.y = world.start?.y ?? world.H / 2;
+    this.y = (world.start?.y ?? world.H / 2) - 30;
     this.tx = this.x;
     this.ty = this.y;
     this.clamp();
@@ -66,9 +69,20 @@ export class Camera {
   setViewport(w: number, h: number): void {
     this.viewW = w;
     this.viewH = h;
+    this.clampPanOffset();
     this.clamp();
     this.x = this.tx;
     this.y = this.ty;
+  }
+
+  private clampPanOffset(): void {
+    const maxX = Math.max(1, Math.min(MAX_PAN_X, (this.viewW / (2 * this.zoom)) * PAN_VIEWPORT_FRACTION));
+    const maxY = Math.max(1, Math.min(MAX_PAN_Y, (this.viewH / (2 * this.zoom)) * PAN_VIEWPORT_FRACTION));
+    const norm = Math.hypot(this.panOffsetX / maxX, this.panOffsetY / maxY);
+    if (norm > 1) {
+      this.panOffsetX /= norm;
+      this.panOffsetY /= norm;
+    }
   }
 
   private clampPoint(px: number, py: number): Vec2 {
@@ -113,6 +127,7 @@ export class Camera {
       if (follow) {
         this.panOffsetX -= d.dx / this.zoom;
         this.panOffsetY -= d.dy / this.zoom;
+        this.clampPanOffset();
       } else {
         this.tx -= d.dx / this.zoom;
         this.ty -= d.dy / this.zoom;
@@ -151,6 +166,7 @@ export class Camera {
         if (follow) {
           this.panOffsetX += zx;
           this.panOffsetY += zy;
+          this.clampPanOffset();
         } else {
           this.tx += zx;
           this.ty += zy;

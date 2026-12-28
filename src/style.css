@@ -482,6 +482,74 @@ html, body {
   text-align: right;
 }
 
+.touch-controls,
+.boat-prompt-btn {
+  --hud-ring: #e7f68c;
+  --hud-bg: rgba(98, 102, 82, 0.78);
+  --hud-bg-hover: rgba(114, 118, 94, 0.88);
+  --hud-icon: #0d1004;
+  --hud-active-bg: #e7f68c;
+  --hud-active-ring: #303513;
+  --hud-active-icon: #24280c;
+  --hud-glow: rgba(231, 246, 140, 0.42);
+  --hud-pad-bg: rgba(98, 102, 82, 0.48);
+  --hud-knob-bg: #e7f68c;
+  --hud-knob-border: #24280c;
+  --boat-bg: rgba(96, 100, 80, 0.84);
+  --boat-text: #FFF8CE;
+}
+
+.touch-controls[data-phase="afternoon"],
+.boat-prompt-btn[data-phase="afternoon"] {
+  --hud-ring: #FFC280;
+  --hud-bg: rgba(108, 92, 76, 0.80);
+  --hud-bg-hover: rgba(124, 106, 88, 0.88);
+  --hud-icon: #160c04;
+  --hud-active-bg: #FFD5AA;
+  --hud-active-ring: #86521E;
+  --hud-active-icon: #4d2c0b;
+  --hud-glow: rgba(255, 194, 128, 0.44);
+  --hud-pad-bg: rgba(108, 92, 76, 0.48);
+  --hud-knob-bg: #FFD5AA;
+  --hud-knob-border: #4d2c0b;
+  --boat-bg: rgba(104, 88, 72, 0.86);
+  --boat-text: #FFEBD4;
+}
+
+.touch-controls[data-phase="evening"],
+.boat-prompt-btn[data-phase="evening"] {
+  --hud-ring: #B0B6DE;
+  --hud-bg: rgba(74, 78, 108, 0.80);
+  --hud-bg-hover: rgba(88, 93, 126, 0.88);
+  --hud-icon: #F2F4FF;
+  --hud-active-bg: #B0B6DE;
+  --hud-active-ring: #10234C;
+  --hud-active-icon: #10234C;
+  --hud-glow: rgba(176, 182, 222, 0.44);
+  --hud-pad-bg: rgba(74, 78, 108, 0.48);
+  --hud-knob-bg: #B0B6DE;
+  --hud-knob-border: #10234C;
+  --boat-bg: rgba(68, 72, 102, 0.86);
+  --boat-text: #F2F4FF;
+}
+
+.touch-controls[data-phase="night"],
+.boat-prompt-btn[data-phase="night"] {
+  --hud-ring: #B4ACE3;
+  --hud-bg: rgba(72, 66, 110, 0.82);
+  --hud-bg-hover: rgba(86, 80, 128, 0.90);
+  --hud-icon: #FFFFFF;
+  --hud-active-bg: #B4ACE3;
+  --hud-active-ring: #221A54;
+  --hud-active-icon: #1a1342;
+  --hud-glow: rgba(180, 172, 227, 0.44);
+  --hud-pad-bg: rgba(72, 66, 110, 0.52);
+  --hud-knob-bg: #C8C2EE;
+  --hud-knob-border: #221A54;
+  --boat-bg: rgba(66, 60, 104, 0.88);
+  --boat-text: #FFFFFF;
+}
+
 .touch-controls {
   position: fixed;
   inset: auto 18px 18px 18px;
@@ -503,45 +571,108 @@ html, body {
   width: 88px;
   height: 88px;
   border-radius: 50%;
-  background: rgba(234, 228, 210, 0.56);
-  border: 2px solid rgba(77, 78, 72, 0.48);
+  background: var(--hud-pad-bg);
+  border: 3px solid var(--hud-ring);
+  box-shadow: 0 3px 12px rgba(24, 26, 12, 0.18);
   display: grid;
   place-items: center;
   pointer-events: auto;
   touch-action: none;
   backdrop-filter: blur(2px);
+  transition: background-color 0.25s ease, border-color 0.25s ease;
 }
 
 .touch-pad__knob {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: rgba(240, 255, 159, 0.85);
-  border: 2px solid #303513;
+  background: var(--hud-knob-bg);
+  border: 2.5px solid var(--hud-knob-border);
   pointer-events: none;
+  transition: background-color 0.25s ease, border-color 0.25s ease;
 }
 
 .touch-actions {
-  display: flex;
-  gap: 8px;
-  pointer-events: auto;
+  position: relative;
+  width: 118px;
+  height: 118px;
+  pointer-events: none;
 }
 
 .touch-action-btn {
+  position: absolute;
   appearance: none;
-  border: 2px solid rgba(77, 78, 72, 0.55);
-  background: rgba(234, 228, 210, 0.72);
-  color: #303513;
+  width: 46px;
+  height: 46px;
+  padding: 0;
   border-radius: 999px;
-  padding: 9px 14px;
-  font: 700 13px / 1 'Iosevka Charon Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  border: 3.5px solid var(--hud-ring);
+  background: var(--hud-bg);
+  color: var(--hud-icon);
+  display: grid;
+  place-items: center;
+  box-shadow: 0 3px 10px rgba(24, 26, 12, 0.22);
+  backdrop-filter: blur(2px);
   cursor: pointer;
+  pointer-events: auto;
   touch-action: none;
+  transition:
+    transform 0.14s ease,
+    background-color 0.25s ease,
+    border-color 0.25s ease,
+    color 0.25s ease,
+    box-shadow 0.2s ease;
 }
 
-.touch-action-btn:active {
-  transform: scale(0.95);
-  background: rgba(240, 255, 159, 0.9);
+.touch-action-btn--hop {
+  right: 0;
+  bottom: 0;
+  width: 54px;
+  height: 54px;
+}
+
+.touch-action-btn--wave {
+  right: 66px;
+  bottom: 6px;
+}
+
+.touch-action-btn--sit {
+  right: 4px;
+  bottom: 66px;
+}
+
+.touch-action-btn__icon {
+  width: 24px;
+  height: 24px;
+  display: block;
+  pointer-events: none;
+}
+
+.touch-action-btn--hop .touch-action-btn__icon {
+  width: 28px;
+  height: 28px;
+}
+
+.touch-action-btn:hover {
+  background: var(--hud-bg-hover);
+  transform: scale(1.05);
+}
+
+.touch-action-btn:active,
+.touch-action-btn.is-pressed {
+  transform: scale(0.92);
+}
+
+.touch-action-btn.is-active {
+  background: var(--hud-active-bg);
+  border-color: var(--hud-active-ring);
+  color: var(--hud-active-icon);
+  box-shadow: 0 0 0 3px var(--hud-glow), 0 4px 12px rgba(24, 26, 12, 0.24);
+}
+
+.touch-action-btn:focus-visible {
+  outline: 2px solid var(--hud-ring);
+  outline-offset: 4px;
 }
 
 .boat-prompt-btn {
@@ -553,27 +684,32 @@ html, body {
   align-items: center;
   gap: 8px;
   appearance: none;
-  border: 2px solid rgba(77, 78, 72, 0.65);
-  background: rgba(234, 228, 210, 0.88);
-  color: #303513;
+  border: 3px solid var(--hud-ring);
+  background: var(--boat-bg);
+  color: var(--boat-text);
   border-radius: 999px;
-  padding: 10px 18px;
+  padding: 9px 18px;
   font: 700 14px / 1 'Iosevka Charon Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  box-shadow: 0 4px 14px rgba(48, 53, 19, 0.16);
+  box-shadow: 0 4px 14px rgba(24, 26, 12, 0.22);
   backdrop-filter: blur(3px);
   cursor: pointer;
   z-index: 14;
   touch-action: manipulation;
-  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s ease;
+  transition:
+    opacity 0.2s ease,
+    transform 0.2s ease,
+    visibility 0.2s ease,
+    background-color 0.25s ease,
+    border-color 0.25s ease,
+    color 0.25s ease;
 }
 
 .boat-prompt-btn:hover {
-  background: rgba(245, 241, 227, 0.96);
+  background: var(--hud-bg-hover);
 }
 
 .boat-prompt-btn:active {
   transform: translateX(-50%) scale(0.95);
-  background: rgba(240, 255, 159, 0.92);
 }
 
 .boat-prompt-btn.is-hidden {
@@ -589,21 +725,32 @@ html, body {
   min-width: 22px;
   height: 22px;
   padding: 0 5px;
-  border-radius: 6px;
-  background: #303513;
-  color: #eae4d2;
+  border-radius: 999px;
+  background: var(--hud-ring);
+  color: var(--hud-active-icon);
   font-size: 12px;
   line-height: 1;
+  transition: background-color 0.25s ease, color 0.25s ease;
 }
 
 @media (pointer: coarse) {
   .boat-prompt-btn {
-    bottom: 74px;
-    padding: 12px 20px;
+    bottom: 84px;
+    padding: 11px 20px;
     font-size: 15px;
   }
 
   .boat-prompt-btn__key {
     display: none;
   }
+}
+
+.has-touch-ui .boat-prompt-btn {
+  bottom: 84px;
+  padding: 11px 20px;
+  font-size: 15px;
+}
+
+.has-touch-ui .boat-prompt-btn__key {
+  display: none;
 }

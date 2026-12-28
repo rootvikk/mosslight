@@ -1043,8 +1043,11 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
 
     const lighting = timeCycle.sample();
     hud.update(lighting);
+    touchControls.setPhase(lighting.phase);
+    boatPrompt.setPhase(lighting.phase);
 
     const sitting = mode !== 'menu' && !boat.occupied && character.state === 'sit';
+    touchControls.setSitting(sitting);
     const riverSample = nearestRiverSample(character.x, character.y);
     let scenicBiasX = 0;
     let scenicBiasY = 0;
@@ -1061,7 +1064,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
 
     cam.update(dt, input, {
       x: character.x,
-      y: character.y,
+      y: character.y - 30,
       moving: mode === 'playing' && (character.state === 'walk' || (boat.occupied && (boat.steering || Math.hypot(boat.vx, boat.vy) > 15))),
       sitting,
       scenicBiasX,

@@ -313,6 +313,8 @@ const DESKTOP_CONTROLS_GUIDE: ReadonlyArray<ControlGuideItem> = [
 ];
 
 const MOBILE_CONTROLS_GUIDE: ReadonlyArray<ControlGuideItem> = [
+  { key: 'Thumbpad', desc: 'Move' },
+  { key: 'Right medallions', desc: 'Hop / Wave / Sit' },
   { key: 'Double-tap Time Capsule', desc: 'Change Time' },
   { key: 'Tap', desc: 'Interact with environment' },
   { key: 'Drag', desc: 'look around / Pan'},

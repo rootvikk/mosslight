@@ -128,6 +128,114 @@ export class SettingsHudButton {
   }
 }
 
+export type TouchActionId = 'hop' | 'wave' | 'sit';
+
+interface SvgPartSpec {
+  tag: 'path' | 'circle';
+  attrs: Record<string, string>;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const TOUCH_ACTION_ICONS: Record<TouchActionId, readonly SvgPartSpec[]> = {
+  hop: [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M16 5.2L9.4 12.2C8.6 13.1 9.2 14.5 10.4 14.5H13.3V20.2C13.3 21.5 14.4 22.5 15.8 22.5H16.2C17.6 22.5 18.7 21.5 18.7 20.2V14.5H21.6C22.8 14.5 23.4 13.1 22.6 12.2L16 5.2Z',
+        fill: 'currentColor',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M8.5 24.8C11.4 27.1 20.6 27.1 23.5 24.8',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '2.8',
+        'stroke-linecap': 'round',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M6.4 17.6L8.2 15.8M25.6 17.6L23.8 15.8',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '2.4',
+        'stroke-linecap': 'round',
+      },
+    },
+  ],
+  wave: [
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M11.6 14.2C9.8 14.2 8.7 15.6 9.3 17.5C10.1 20.4 12.1 24.8 16.5 25.4C20.5 25.9 23.4 22.7 23.5 18.3C23.6 14.6 22.5 9.1 21.2 7.2C20.1 5.6 17.9 5.8 17.5 7.7C17.1 9.3 17.2 11.4 17.1 12.3C16.1 10.7 14.9 8.7 13.4 8.9C11.8 9.1 11.8 11.4 12.7 13.6L11.6 14.2Z',
+        fill: 'currentColor',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M6.2 11.5C6.8 8.8 8.6 6.8 11.2 6.0',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '2.5',
+        'stroke-linecap': 'round',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M25.2 9.2C26.5 11.2 26.8 13.6 26.0 16.0',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '2.5',
+        'stroke-linecap': 'round',
+      },
+    },
+  ],
+  sit: [
+    {
+      tag: 'circle',
+      attrs: { cx: '13.5', cy: '9.2', r: '4.0', fill: 'currentColor' },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M10.2 14.8C8.6 14.8 7.8 16.2 8.0 18.2L8.4 22.2C8.6 23.6 9.6 24.4 11.2 24.4H20.8C22.4 24.4 23.4 23.3 23.4 21.9C23.4 20.5 22.3 19.6 20.8 19.6H15.8L15.0 16.5C14.6 15.3 13.4 14.8 10.2 14.8Z',
+        fill: 'currentColor',
+      },
+    },
+    {
+      tag: 'path',
+      attrs: {
+        d: 'M6.5 26.8H25.5',
+        fill: 'none',
+        stroke: 'currentColor',
+        'stroke-width': '2.8',
+        'stroke-linecap': 'round',
+      },
+    },
+  ],
+};
+
+function createTouchActionIcon(action: TouchActionId): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 32 32');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.classList.add('touch-action-btn__icon');
+  for (const part of TOUCH_ACTION_ICONS[action]) {
+    const el = document.createElementNS(SVG_NS, part.tag);
+    for (const [k, v] of Object.entries(part.attrs)) {
+      el.setAttribute(k, v);
+    }
+    svg.appendChild(el);
+  }
+  return svg;
+}
+
 export interface TouchControlsOptions {
   parent?: HTMLElement;
   onMove: (x: number, y: number) => void;
@@ -135,15 +243,18 @@ export interface TouchControlsOptions {
 }
 
 /**
- * Unobtrusive touch-only virtual thumbpad and emote pills (Hop, Wave, Sit)
- * styled in Mosslight's parchment & ink palette. Hidden on desktop mouse setups
- * unless a touch pointer is detected.
+ * Unobtrusive touch-only virtual thumbpad and icon-only action medallions
+ * (Hop, Wave, Sit) styled as HUD ring medallions synced to the active time
+ * phase. Hidden on desktop mouse setups unless a touch pointer is detected.
  */
 export class TouchControls {
   private readonly root: HTMLDivElement;
   private readonly knob: HTMLDivElement;
+  private readonly sitButton: HTMLButtonElement;
   private touchActive = false;
   private visible = false;
+  private sitting = false;
+  private currentPhase: TimePhase = 'morning';
   private padPointerId: number | null = null;
 
   constructor(options: TouchControlsOptions) {
@@ -154,7 +265,9 @@ export class TouchControls {
 
     this.root = document.createElement('div');
     this.root.className = 'touch-controls is-hidden';
+    this.root.dataset.phase = this.currentPhase;
     this.root.setAttribute('aria-hidden', 'true');
+    document.documentElement.classList.toggle('has-touch-ui', this.touchActive);
 
     const pad = document.createElement('div');
     pad.className = 'touch-pad';
@@ -207,26 +320,39 @@ export class TouchControls {
 
     const actions = document.createElement('div');
     actions.className = 'touch-actions';
-    const defs: ReadonlyArray<{ key: ' ' | 'e' | 'c'; label: string }> = [
-      { key: ' ', label: 'Hop' },
-      { key: 'e', label: 'Wave' },
-      { key: 'c', label: 'Sit' },
+    const defs: ReadonlyArray<{ id: TouchActionId; key: ' ' | 'e' | 'c'; label: string; title: string }> = [
+      { id: 'sit', key: 'c', label: 'Sit', title: 'Sit / Chill (C)' },
+      { id: 'wave', key: 'e', label: 'Wave', title: 'Wave (E)' },
+      { id: 'hop', key: ' ', label: 'Hop', title: 'Hop (Space)' },
     ];
+    let sitBtn: HTMLButtonElement | null = null;
     for (const def of defs) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'touch-action-btn';
-      btn.textContent = def.label;
+      btn.className = `touch-action-btn touch-action-btn--${def.id}`;
+      btn.setAttribute('aria-label', def.label);
+      btn.title = def.title;
+      btn.appendChild(createTouchActionIcon(def.id));
+      if (def.id === 'sit') {
+        btn.setAttribute('aria-pressed', 'false');
+        sitBtn = btn;
+      }
       btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         e.stopPropagation();
+        btn.classList.add('is-pressed');
         options.onAction(def.key, true);
       });
-      const release = () => options.onAction(def.key, false);
+      const release = () => {
+        btn.classList.remove('is-pressed');
+        options.onAction(def.key, false);
+      };
       btn.addEventListener('pointerup', release);
       btn.addEventListener('pointercancel', release);
+      btn.addEventListener('pointerleave', release);
       actions.appendChild(btn);
     }
+    this.sitButton = sitBtn!;
 
     this.root.append(pad, actions);
     parent.appendChild(this.root);
@@ -236,6 +362,7 @@ export class TouchControls {
       (e) => {
         if (e.pointerType === 'touch' && !this.touchActive) {
           this.touchActive = true;
+          document.documentElement.classList.add('has-touch-ui');
           this.syncVisibility();
         }
       },
@@ -246,6 +373,21 @@ export class TouchControls {
   setVisible(visible: boolean): void {
     this.visible = visible;
     this.syncVisibility();
+  }
+
+  /** Syncs the medallion and thumbpad ring palette with the active day phase. */
+  setPhase(phase: TimePhase): void {
+    if (this.currentPhase === phase) return;
+    this.currentPhase = phase;
+    this.root.dataset.phase = phase;
+  }
+
+  /** Reflects whether the character is currently seated in Chill Mode. */
+  setSitting(sitting: boolean): void {
+    if (this.sitting === sitting) return;
+    this.sitting = sitting;
+    this.sitButton.classList.toggle('is-active', sitting);
+    this.sitButton.setAttribute('aria-pressed', String(sitting));
   }
 
   private syncVisibility(): void {
@@ -269,12 +411,14 @@ export class BoatPromptButton {
   private readonly labelEl: HTMLSpanElement;
   private readonly keyEl: HTMLSpanElement;
   private mode: 'hidden' | 'enter' | 'exit' = 'hidden';
+  private currentPhase: TimePhase = 'morning';
 
   constructor(options: BoatPromptOptions) {
     const parent = options.parent ?? document.body;
     this.button = document.createElement('button');
     this.button.type = 'button';
     this.button.className = 'boat-prompt-btn is-hidden';
+    this.button.dataset.phase = this.currentPhase;
     this.button.setAttribute('aria-hidden', 'true');
     this.button.tabIndex = -1;
 
@@ -295,6 +439,13 @@ export class BoatPromptButton {
       options.onTrigger();
     });
     parent.appendChild(this.button);
+  }
+
+  /** Syncs the boat prompt pill ring and contrast palette with the active day phase. */
+  setPhase(phase: TimePhase): void {
+    if (this.currentPhase === phase) return;
+    this.currentPhase = phase;
+    this.button.dataset.phase = phase;
   }
 
   setState(state: 'hidden' | 'enter' | 'exit'): void {
