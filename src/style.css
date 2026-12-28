@@ -1,4 +1,17 @@
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button,
+input {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus:not(:focus-visible),
+input:focus:not(:focus-visible) {
+  outline: none;
+}
 
 html, body {
   width: 100%;
@@ -57,7 +70,9 @@ html, body {
   justify-content: center;
   pointer-events: auto;
   touch-action: manipulation;
+  -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
   opacity: 0.9;
   z-index: 10;
   transition: background-color 0.25s ease, border-color 0.25s ease, opacity 0.45s ease, visibility 0.45s ease;
@@ -133,7 +148,9 @@ html, body {
   place-items: center;
   background: #b7c378;
   z-index: 20;
+  -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
   transition: opacity 0.55s ease, visibility 0.55s ease;
 }
 
@@ -163,6 +180,10 @@ html, body {
   background: transparent;
   padding: 8px;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   color: #4d4e48;
   display: inline-flex;
   align-items: center;
@@ -244,6 +265,7 @@ html, body {
   border-radius: 999px;
   background: rgba(77, 78, 72, 0.3);
   cursor: pointer;
+  touch-action: manipulation;
   transition: transform 0.16s ease, background-color 0.16s ease;
 }
 
@@ -269,6 +291,10 @@ html, body {
   background: transparent;
   padding: 10px 44px;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -312,6 +338,10 @@ html, body {
   display: grid;
   place-items: center;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   z-index: 10;
   transition: transform 0.16s ease, opacity 0.35s ease, visibility 0.35s ease, background-color 0.16s ease;
 }
@@ -351,7 +381,9 @@ html, body {
   place-items: center;
   background: #b7c378;
   z-index: 20;
+  -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
   transition: opacity 0.35s ease, visibility 0.35s ease;
 }
 
@@ -417,6 +449,7 @@ html, body {
   border-radius: 10px;
   background: #d9d9d9;
   cursor: pointer;
+  touch-action: manipulation;
   flex-shrink: 0;
   transition: transform 0.14s ease, background-color 0.14s ease;
 }
@@ -431,36 +464,10 @@ html, body {
 }
 
 .settings-menu__checkbox:focus-visible,
-.settings-menu__cycle:focus-visible,
 .settings-menu__back:focus-visible {
   outline: 2px solid #4d4e48;
   outline-offset: 6px;
   border-radius: 10px;
-}
-
-.settings-menu__cycle {
-  appearance: none;
-  border: 0;
-  min-width: 96px;
-  height: 38px;
-  padding: 0 14px;
-  border-radius: 10px;
-  background: #d9d9d9;
-  color: #303513;
-  font: 700 15px / 1 'Iosevka Charon Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  text-transform: capitalize;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: transform 0.14s ease, background-color 0.14s ease;
-}
-
-.settings-menu__cycle:hover {
-  transform: scale(1.05);
-  background: #e6e6e6;
-}
-
-.settings-menu__cycle:active {
-  transform: scale(0.95);
 }
 
 .settings-menu__checkbox.is-checked::after {
@@ -494,12 +501,19 @@ html, body {
   border: 2px solid #f0ff9f;
 }
 
+.settings-menu__slider:focus-visible {
+  outline: 2px solid #4d4e48;
+  outline-offset: 4px;
+  border-radius: 999px;
+}
+
 .settings-menu__back {
   appearance: none;
   border: 0;
   background: transparent;
   padding: 6px 4px;
   cursor: pointer;
+  touch-action: manipulation;
   display: inline-flex;
   align-items: center;
   gap: 14px;
@@ -634,6 +648,9 @@ html, body {
   align-items: flex-end;
   justify-content: space-between;
   pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   z-index: 12;
   transition: opacity 0.25s ease, visibility 0.25s ease;
 }
@@ -769,6 +786,9 @@ html, body {
   cursor: pointer;
   z-index: 14;
   touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   transition:
     opacity 0.2s ease,
     transform 0.2s ease,
@@ -784,6 +804,11 @@ html, body {
 
 .boat-prompt-btn:active {
   transform: translateX(-50%) scale(0.95);
+}
+
+.boat-prompt-btn:focus-visible {
+  outline: 2px solid var(--hud-ring);
+  outline-offset: 4px;
 }
 
 .boat-prompt-btn.is-hidden {

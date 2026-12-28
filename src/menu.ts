@@ -325,8 +325,6 @@ export class PauseMenu {
   }
 }
 
-export type GraphicsQuality = 'auto' | 'high' | 'low';
-
 export interface SettingsMenuOptions {
   parent?: HTMLElement;
   getFootstepsEnabled: () => boolean;
@@ -335,8 +333,6 @@ export interface SettingsMenuOptions {
   onMutedChange: (muted: boolean) => void;
   getTimePaused?: () => boolean;
   onTimePausedChange?: (paused: boolean) => void;
-  getGraphicsQuality?: () => GraphicsQuality;
-  onGraphicsQualityChange?: (quality: GraphicsQuality) => void;
   getVolume: (bus: 'master' | 'music' | 'ambience' | 'sfx') => number;
   onVolumeChange: (bus: 'master' | 'music' | 'ambience' | 'sfx', value: number) => void;
   onBack: () => void;
@@ -387,7 +383,6 @@ export class SettingsMenu {
   private readonly footstepsToggle: HTMLButtonElement;
   private readonly muteToggle: HTMLButtonElement;
   private readonly timePauseToggle: HTMLButtonElement | null = null;
-  private readonly graphicsCycleBtn: HTMLButtonElement | null = null;
   private readonly sliders = new Map<'master' | 'music' | 'ambience' | 'sfx', HTMLInputElement>();
   private readonly guideGrid: HTMLDivElement;
   private touchMode = detectInitialTouchMode();
@@ -471,30 +466,6 @@ export class SettingsMenu {
       this.timePauseToggle = timeToggle;
       timeRow.append(timeLabel, timeToggle);
       controls.appendChild(timeRow);
-    }
-
-    if (this.options.getGraphicsQuality && this.options.onGraphicsQualityChange) {
-      const gfxRow = document.createElement('div');
-      gfxRow.className = 'settings-menu__row';
-      const gfxLabel = document.createElement('span');
-      gfxLabel.className = 'settings-menu__label';
-      gfxLabel.textContent = 'Graphics';
-
-      const gfxBtn = document.createElement('button');
-      gfxBtn.type = 'button';
-      gfxBtn.className = 'settings-menu__cycle';
-      gfxBtn.setAttribute('aria-label', 'Cycle graphics quality');
-      const order: readonly GraphicsQuality[] = ['auto', 'high', 'low'];
-      gfxBtn.addEventListener('click', () => {
-        const cur = this.options.getGraphicsQuality?.() ?? 'auto';
-        const next = order[(order.indexOf(cur) + 1) % order.length];
-        this.options.onGraphicsQualityChange?.(next);
-        this.options.onUiClick?.();
-        this.sync();
-      });
-      this.graphicsCycleBtn = gfxBtn;
-      gfxRow.append(gfxLabel, gfxBtn);
-      controls.appendChild(gfxRow);
     }
 
     // Volume sliders for AudioManager buses
@@ -594,12 +565,6 @@ export class SettingsMenu {
       const paused = this.options.getTimePaused();
       this.timePauseToggle.classList.toggle('is-checked', paused);
       this.timePauseToggle.setAttribute('aria-pressed', String(paused));
-    }
-
-    if (this.graphicsCycleBtn && this.options.getGraphicsQuality) {
-      const q = this.options.getGraphicsQuality();
-      this.graphicsCycleBtn.textContent = q;
-      this.graphicsCycleBtn.dataset.quality = q;
     }
 
     for (const [bus, slider] of this.sliders) {

@@ -10,7 +10,7 @@ import { Boat, findBoatAnchors } from './boat.ts';
 import { makeGrainCanvas, TAU } from './brush.ts';
 import { Camera } from './camera.ts';
 import { Input } from './input.ts';
-import { PostProcessFilter, type PostProcessQuality } from './postprocess.ts';
+import { PostProcessFilter } from './postprocess.ts';
 import { WindSystem, sampleGust } from './wind.ts';
 import { WaterLife } from './water.ts';
 import { WildlifeSystem } from './wildlife.ts';
@@ -25,13 +25,11 @@ import {
 import { Character, loadCharacterFrames } from './character.ts';
 import { TimeCycle, type TimeLighting } from './timecycle.ts';
 import { BoatPromptButton, SettingsHudButton, TimeCapsuleHud, TouchControls } from './hud.ts';
-import { MainMenu, PauseMenu, SettingsMenu, type GraphicsQuality } from './menu.ts';
+import { MainMenu, PauseMenu, SettingsMenu } from './menu.ts';
 import { AudioManager } from './audio.ts';
 import type { Prop, Ripple } from './types.ts';
 
 type GameMode = 'menu' | 'playing' | 'paused' | 'settings';
-
-const QUALITY_STORAGE_KEY = 'mosslight.graphicsQuality';
 
 function detectMobileDevice(): boolean {
   const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
@@ -40,61 +38,6 @@ function detectMobileDevice(): boolean {
     navigator.maxTouchPoints > 0 &&
     Math.min(window.innerWidth, window.innerHeight) <= 1024;
   return coarse || touchSmall;
-}
-
-function loadGraphicsQuality(): GraphicsQuality {
-  try {
-    const raw = window.localStorage.getItem(QUALITY_STORAGE_KEY);
-    if (raw === 'auto' || raw === 'high' || raw === 'low') return raw;
-  } catch {
-    // ignore storage errors
-  }
-  return 'auto';
-}
-
-function saveGraphicsQuality(q: GraphicsQuality): void {
-  try {
-    window.localStorage.setItem(QUALITY_STORAGE_KEY, q);
-  } catch {
-    // ignore storage errors
-  }
-}
-
-interface QualityProfile {
-  resolution: number;
-  postQuality: PostProcessQuality;
-  maxFPS: number;
-}
-
-function resolveQualityProfile(q: GraphicsQuality, isMobile: boolean): QualityProfile {
-  const dpr = window.devicePixelRatio || 1;
-  if (q === 'high') {
-    return {
-      resolution: Math.min(dpr, 2),
-      postQuality: 'high',
-      maxFPS: 0,
-    };
-  }
-  if (q === 'low') {
-    return {
-      resolution: 1,
-      postQuality: 'low',
-      maxFPS: 60,
-    };
-  }
-  // 'auto'
-  if (isMobile) {
-    return {
-      resolution: Math.min(dpr, 1.5),
-      postQuality: 'balanced',
-      maxFPS: 60,
-    };
-  }
-  return {
-    resolution: Math.min(dpr, 2),
-    postQuality: 'high',
-    maxFPS: 0,
-  };
 }
 
 function getVisibleViewportSize(): { w: number; h: number } {
@@ -152,8 +95,6 @@ function tryEnterMobileFullscreen(): void {
 async function boot(): Promise<void> {
   const canvas = document.getElementById('game') as HTMLCanvasElement;
   const isMobile = detectMobileDevice();
-  let graphicsQuality: GraphicsQuality = loadGraphicsQuality();
-  const initialProfile = resolveQualityProfile(graphicsQuality, isMobile);
   const initialView = getVisibleViewportSize();
 
   /* ------------------------------------------------------------------ setup */
@@ -164,15 +105,14 @@ async function boot(): Promise<void> {
     resizeTo: document.documentElement,
     width: initialView.w,
     height: initialView.h,
-    resolution: initialProfile.resolution,
+    resolution: Math.min(window.devicePixelRatio || 1, 2),
     autoDensity: true,
     backgroundColor: PAL.paper,
     backgroundAlpha: 1,
-    antialias: !isMobile,
+    antialias: true,
     powerPreference: 'high-performance',
     preference: 'webgl',
   });
-  app.ticker.maxFPS = initialProfile.maxFPS;
 
   const world = buildWorld(1337);
   const cam = new Camera(world, initialView.w, initialView.h);
@@ -375,12 +315,6 @@ async function boot(): Promise<void> {
     onTimePausedChange: (paused) => {
       timeCycle.paused = paused;
     },
-    getGraphicsQuality: () => graphicsQuality,
-    onGraphicsQualityChange: (q) => {
-      graphicsQuality = q;
-      saveGraphicsQuality(q);
-      applyGraphicsQuality();
-    },
     getVolume: (bus) => audio.getVolume(bus),
     onVolumeChange: (bus, value) => audio.setVolume(bus, value),
     onBack: () => {
@@ -565,20 +499,8 @@ const wildlifeGraphics = new Graphics();
 worldContainer.addChild(wildlifeGraphics);
 
 const postFilter = new PostProcessFilter(grainTexture, initialView.w, initialView.h);
-postFilter.setQuality(initialProfile.postQuality);
 worldRoot.filters = [postFilter];
 worldRoot.filterArea = app.screen;
-
-function applyGraphicsQuality(): void {
-  const profile = resolveQualityProfile(graphicsQuality, isMobile);
-  app.ticker.maxFPS = profile.maxFPS;
-  postFilter.setQuality(profile.postQuality);
-  if (app.renderer.resolution !== profile.resolution) {
-    app.renderer.resolution = profile.resolution;
-    app.resize();
-    syncViewport(app.screen.width, app.screen.height);
-  }
-}
 
 // Rendered above the night color-grading pass so fireflies and night glow stay luminous.
 const nightGlowContainer = new Container();

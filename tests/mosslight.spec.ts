@@ -18,7 +18,11 @@ interface GameDebugHandle {
     renderer: {
       width: number;
       height: number;
+      resolution: number;
       gl?: WebGLRenderingContext | WebGL2RenderingContext;
+    };
+    ticker: {
+      maxFPS: number;
     };
   };
   world: {
@@ -310,6 +314,8 @@ test.describe('Mosslight browser suite', () => {
     const freezeTimeBtn = settingsMenu.getByRole('button', { name: 'Toggle freeze time of day' });
     const masterSlider = settingsMenu.locator('input[type="range"]').first();
 
+    await expect(settingsMenu.getByRole('button', { name: 'Cycle graphics quality' })).toHaveCount(0);
+    await expect(settingsMenu.locator('.settings-menu__cycle')).toHaveCount(0);
     await expect(settingsMenu.locator('.settings-menu__guide')).toBeVisible();
 
     const initial = await readGameState(page);
@@ -823,6 +829,39 @@ test.describe('Mosslight mobile touch UI', () => {
     const overlapsHoriz = boatBox!.x < waveBox!.x + waveBox!.width && boatBox!.x + boatBox!.width > waveBox!.x;
     const overlapsVert = boatBox!.y < waveBox!.y + waveBox!.height && boatBox!.y + boatBox!.height > waveBox!.y;
     expect(overlapsHoriz && overlapsVert).toBe(false);
+
+    // Verify uniform High renderer settings and clean touch tap styling (no blue tap highlight or focus box)
+    const rendererInfo = await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      return {
+        resolution: g.app.renderer.resolution,
+        expectedResolution: Math.min(window.devicePixelRatio || 1, 2),
+        maxFPS: g.app.ticker.maxFPS,
+      };
+    });
+    expect(rendererInfo.resolution).toBeCloseTo(rendererInfo.expectedResolution, 3);
+    expect(rendererInfo.maxFPS).toBe(0);
+
+    for (const btn of [hopBtn, waveBtn, sitBtn, boatPrompt, page.locator('.hud-settings-btn')]) {
+      await expect(btn).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)');
+      await expect(btn).toHaveCSS('user-select', 'none');
+    }
+
+    const hudSettingsBtn = page.locator('.hud-settings-btn');
+    await hudSettingsBtn.tap();
+    const pauseMenu = page.locator('.pause-menu');
+    await expect(pauseMenu).not.toHaveClass(/is-hidden/);
+    await expect(hudSettingsBtn).toHaveCSS('outline-style', 'none');
+
+    await pauseMenu.getByRole('button', { name: 'Settings' }).tap();
+    const settingsMenu = page.locator('.settings-menu');
+    await expect(settingsMenu).not.toHaveClass(/is-hidden/);
+    await expect(settingsMenu.getByRole('button', { name: 'Cycle graphics quality' })).toHaveCount(0);
+    await expect(settingsMenu.locator('.settings-menu__cycle')).toHaveCount(0);
+    const footstepsBtn = settingsMenu.getByRole('button', { name: 'Toggle footsteps sound' });
+    await footstepsBtn.tap();
+    await expect(footstepsBtn).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)');
+    await expect(footstepsBtn).toHaveCSS('outline-style', 'none');
 
     expect(session.errors).toEqual([]);
   });

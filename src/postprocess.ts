@@ -56,8 +56,6 @@ void main() {
 }
 `;
 
-export type PostProcessQuality = 'high' | 'balanced' | 'low';
-
 export class PostProcessFilter extends Filter {
   constructor(grainTexture: Texture, viewW: number, viewH: number) {
     const glProgram = GlProgram.from({
@@ -85,11 +83,6 @@ export class PostProcessFilter extends Filter {
         },
       },
     });
-  }
-
-  setQuality(quality: PostProcessQuality): void {
-    this.resolution = quality === 'high' ? 'inherit' : 1;
-    this.resources.postUniforms.uniforms.uGrainAlpha = quality === 'low' ? 0 : 0.13;
   }
 
   setViewport(w: number, h: number): void {
