@@ -364,11 +364,9 @@ const DESKTOP_CONTROLS_GUIDE: ReadonlyArray<ControlGuideItem> = [
 ];
 
 const MOBILE_CONTROLS_GUIDE: ReadonlyArray<ControlGuideItem> = [
-  { key: 'Thumbpad', desc: 'Move' },
-  { key: 'Right medallions', desc: 'Hop / Wave / Sit' },
   { key: 'Double-tap Time Capsule', desc: 'Change Time' },
   { key: 'Tap', desc: 'Interact with environment' },
-  { key: 'Drag', desc: 'look around / Pan'},
+  { key: 'Drag', desc: 'Look around / Pan' },
   { key: 'Pinch', desc: 'Zoom' },
 ];
 
@@ -384,6 +382,7 @@ function detectInitialTouchMode(): boolean {
  */
 export class SettingsMenu {
   private readonly root: HTMLDivElement;
+  private readonly content: HTMLDivElement;
   private readonly footstepsToggle: HTMLButtonElement;
   private readonly muteToggle: HTMLButtonElement;
   private readonly timePauseToggle: HTMLButtonElement | null = null;
@@ -406,6 +405,7 @@ export class SettingsMenu {
 
     const content = document.createElement('div');
     content.className = 'settings-menu__content';
+    this.content = content;
 
     const controls = document.createElement('div');
     controls.className = 'settings-menu__controls';
@@ -541,18 +541,22 @@ export class SettingsMenu {
   }
 
   private renderControlsGuide(): void {
+    this.root.classList.toggle('settings-menu--touch', this.touchMode);
     if (this.renderedTouchMode === this.touchMode) return;
     this.renderedTouchMode = this.touchMode;
     const items = this.touchMode ? MOBILE_CONTROLS_GUIDE : DESKTOP_CONTROLS_GUIDE;
     this.guideGrid.replaceChildren();
     for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'settings-menu__guide-row';
       const keyEl = document.createElement('span');
       keyEl.className = 'settings-menu__guide-key';
       keyEl.textContent = item.key;
       const descEl = document.createElement('span');
       descEl.className = 'settings-menu__guide-desc';
       descEl.textContent = item.desc;
-      this.guideGrid.append(keyEl, descEl);
+      row.append(keyEl, descEl);
+      this.guideGrid.append(row);
     }
   }
 
@@ -585,6 +589,7 @@ export class SettingsMenu {
 
   show(): void {
     this.sync();
+    this.content.scrollTop = 0;
     this.root.classList.remove('is-hidden');
     this.root.removeAttribute('aria-hidden');
   }

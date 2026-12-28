@@ -44,11 +44,11 @@ function getVisibleViewportSize(): { w: number; h: number } {
   const vv = window.visualViewport;
   const w = Math.max(
     1,
-    Math.round(vv?.width ?? (document.documentElement.clientWidth || window.innerWidth))
+    Math.ceil(vv?.width ?? (document.documentElement.clientWidth || window.innerWidth))
   );
   const h = Math.max(
     1,
-    Math.round(vv?.height ?? (document.documentElement.clientHeight || window.innerHeight))
+    Math.ceil(vv?.height ?? (document.documentElement.clientHeight || window.innerHeight))
   );
   return { w, h };
 }
@@ -136,11 +136,10 @@ async function boot(): Promise<void> {
   const app = new Application();
   await app.init({
     canvas,
-    resizeTo: document.documentElement,
     width: initialView.w,
     height: initialView.h,
     resolution: Math.min(window.devicePixelRatio || 1, 2),
-    autoDensity: true,
+    autoDensity: false,
     backgroundColor: PAL.paper,
     backgroundAlpha: 1,
     antialias: true,
@@ -609,6 +608,9 @@ moteSystem.setFireflyAssets(fireflySpriteContainer, fireflyFrames);
 const mushroomGlows = createMushroomGlowLayer(world);
 nightGlowContainer.addChild(mushroomGlows.container);
 
+let lastViewW = initialView.w;
+let lastViewH = initialView.h;
+
 function syncViewport(w: number, h: number): void {
   cam.setViewport(w, h);
   postFilter.setViewport(w, h);
@@ -618,10 +620,12 @@ function syncViewport(w: number, h: number): void {
 
 function onResize(): void {
   const { w, h } = getVisibleViewportSize();
-  if (app.screen.width !== w || app.screen.height !== h) {
+  if (w !== lastViewW || h !== lastViewH) {
+    lastViewW = w;
+    lastViewH = h;
     app.renderer.resize(w, h);
   }
-  syncViewport(app.screen.width, app.screen.height);
+  syncViewport(w, h);
 }
 
 syncOrientationGuard(initialView.w, initialView.h);
@@ -646,7 +650,7 @@ const handleFullscreenChange = (): void => {
   }
 };
 
-app.renderer.on('resize', (w: number, h: number) => syncViewport(w, h));
+app.renderer.on('resize', () => syncViewport(lastViewW, lastViewH));
 window.addEventListener('resize', onResize);
 window.visualViewport?.addEventListener('resize', onResize);
 window.addEventListener('orientationchange', scheduleSettledResize);

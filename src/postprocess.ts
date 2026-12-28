@@ -9,6 +9,7 @@ out vec4 finalColor;
 uniform sampler2D uTexture;
 uniform sampler2D uGrain;
 uniform highp vec4 uInputSize;
+uniform highp vec4 uInputClamp;
 uniform highp vec2 uViewport;
 uniform float uGrainSize;
 uniform float uGrainAlpha;
@@ -26,8 +27,9 @@ float overlayCh(float base, float blend) {
 }
 
 void main() {
-  vec4 src = texture(uTexture, vTextureCoord);
-  vec2 screenPx = vTextureCoord * uInputSize.xy;
+  vec2 uv = clamp(vTextureCoord, uInputClamp.xy, uInputClamp.zw);
+  vec4 src = texture(uTexture, uv);
+  vec2 screenPx = uv * uInputSize.xy;
 
   vec3 grain = texture(uGrain, fract(screenPx / uGrainSize)).rgb;
   vec3 overlaid = vec3(

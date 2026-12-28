@@ -1,7 +1,7 @@
 import { Assets, Texture } from 'pixi.js';
 import { PAL } from './palette.ts';
 import { Rng } from './rng.ts';
-import { TAU, closedPath, blade, softShadow, tuft } from './brush.ts';
+import { TAU, closedPath, blade, tuft } from './brush.ts';
 import type { PropType, SpriteAtlas, SpriteFrame } from './types.ts';
 
 // Sprites are pre-rendered once at 2x and uploaded as PixiJS textures.
@@ -71,7 +71,7 @@ const spriteUrl = (stem: string): string =>
   new URL(`../assets/${stem}-sprite.png`, import.meta.url).href;
 
 const IMPORTED_SPRITES: Record<
-  'tree' | 'bush' | 'plant' | 'stone' | 'log' | 'mushroom',
+  'tree' | 'bush' | 'plant' | 'stone' | 'log' | 'mushroom' | 'stump',
   ImportedSpec[]
 > = {
   tree: [
@@ -121,6 +121,10 @@ const IMPORTED_SPRITES: Record<
   mushroom: [
     { src: spriteUrl('mushroom1'), w: 80, h: 69, flip: false },
     { src: spriteUrl('mushroom1'), w: 80, h: 69, flip: true },
+  ],
+  stump: [
+    { src: spriteUrl('stump1'), w: 50, h: 53, flip: false },
+    { src: spriteUrl('stump1'), w: 50, h: 53, flip: true },
   ],
 };
 
@@ -358,45 +362,6 @@ function drawFlower(ctx: CanvasRenderingContext2D, rng: Rng): void {
   tuft(ctx, rng, rng.range(-8, 8), 0, 8, PAL.grass.tuft, 0.4);
 }
 
-function drawStump(ctx: CanvasRenderingContext2D): void {
-  const w = 62;
-  const h = 54;
-  softShadow(ctx, 0, -1, 30, 8, 0.16);
-  const topY = -h * 0.6;
-
-  const body = new Path2D();
-  body.moveTo(-w * 0.33, 0);
-  body.quadraticCurveTo(-w * 0.42, topY * 0.5, -w * 0.37, topY);
-  body.lineTo(w * 0.37, topY);
-  body.quadraticCurveTo(w * 0.42, topY * 0.5, w * 0.33, 0);
-  body.closePath();
-  ctx.fillStyle = PAL.wood.base;
-  ctx.fill(body);
-  stroke(ctx, body, PAL.ink, 3);
-
-  const top = new Path2D();
-  top.ellipse(0, topY, w * 0.37, h * 0.15, 0, 0, TAU);
-  ctx.fillStyle = PAL.wood.light;
-  ctx.fill(top);
-  stroke(ctx, top, PAL.ink, 2.6);
-
-  const ring = new Path2D();
-  ring.ellipse(0, topY, w * 0.2, h * 0.08, 0, 0, TAU);
-  stroke(ctx, ring, PAL.wood.dark, 1.8, 0.7);
-
-  ctx.save();
-  ctx.globalAlpha = 0.45;
-  ctx.strokeStyle = PAL.wood.dark;
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.moveTo(-w * 0.16, -2);
-  ctx.quadraticCurveTo(-w * 0.2, topY * 0.55, -w * 0.15, topY * 0.9);
-  ctx.moveTo(w * 0.14, -2);
-  ctx.quadraticCurveTo(w * 0.19, topY * 0.5, w * 0.13, topY * 0.9);
-  ctx.stroke();
-  ctx.restore();
-}
-
 /* ------------------------------------------------------------------ build */
 
 interface ProceduralSpec {
@@ -405,12 +370,11 @@ interface ProceduralSpec {
   draw: (ctx: CanvasRenderingContext2D, rng: Rng) => void;
 }
 
-const SPECS: Record<'pebble' | 'reed' | 'lily' | 'flower' | 'stump', ProceduralSpec> = {
+const SPECS: Record<'pebble' | 'reed' | 'lily' | 'flower', ProceduralSpec> = {
   pebble: { w: 32, h: 20, draw: drawPebble },
   reed: { w: 80, h: 100, draw: drawReed },
   lily: { w: 48, h: 38, draw: drawLily },
   flower: { w: 58, h: 50, draw: drawFlower },
-  stump: { w: 72, h: 60, draw: drawStump },
 };
 
 export const VARIANTS = 4;

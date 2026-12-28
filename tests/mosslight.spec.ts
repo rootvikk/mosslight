@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 interface BoatDebugHandle {
   x: number;
@@ -171,6 +171,27 @@ async function enterMeadow(page: Page): Promise<void> {
   await waitForFrames(page, 2);
 }
 
+async function expectSingleLineControlsGuide(settingsMenu: Locator): Promise<void> {
+  const layout = await settingsMenu.evaluate((menu) => {
+    const guide = menu.querySelector('.settings-menu__guide') as HTMLElement;
+    const items = [...menu.querySelectorAll('.settings-menu__guide-key, .settings-menu__guide-desc')];
+    const wrapped = items
+      .filter((el) => {
+        const lh = Number.parseFloat(getComputedStyle(el).lineHeight);
+        return el.getBoundingClientRect().height > lh * 1.4;
+      })
+      .map((el) => el.textContent ?? '');
+    return {
+      count: items.length,
+      wrapped,
+      overflowsX: guide.scrollWidth > guide.clientWidth,
+    };
+  });
+  expect(layout.count).toBeGreaterThan(0);
+  expect(layout.wrapped).toEqual([]);
+  expect(layout.overflowsX).toBe(false);
+}
+
 test.describe('Mosslight browser suite', () => {
   test('boots WebGL canvas, loads main menu, and enters the meadow', async ({ page }) => {
     const session = await openGame(page);
@@ -325,6 +346,7 @@ test.describe('Mosslight browser suite', () => {
     await expect(settingsMenu.getByRole('button', { name: 'Cycle graphics quality' })).toHaveCount(0);
     await expect(settingsMenu.locator('.settings-menu__cycle')).toHaveCount(0);
     await expect(settingsMenu.locator('.settings-menu__guide')).toBeVisible();
+    await expectSingleLineControlsGuide(settingsMenu);
 
     const initial = await readGameState(page);
     await footstepsBtn.click();
@@ -906,14 +928,132 @@ test.describe('Mosslight mobile touch UI', () => {
     await pauseMenu.getByRole('button', { name: 'Settings' }).tap();
     const settingsMenu = page.locator('.settings-menu');
     await expect(settingsMenu).not.toHaveClass(/is-hidden/);
+    await expect(settingsMenu).toHaveClass(/settings-menu--touch/);
     await expect(settingsMenu.getByRole('button', { name: 'Cycle graphics quality' })).toHaveCount(0);
     await expect(settingsMenu.locator('.settings-menu__cycle')).toHaveCount(0);
+
+    // Back button is pinned at top-left without overlapping content and remains fixed while scrolling
+    const backBtn = settingsMenu.getByRole('button', { name: 'Back' });
+    const settingsContent = settingsMenu.locator('.settings-menu__content');
+    const footstepsLabel = settingsMenu.locator('.settings-menu__label', { hasText: 'Footsteps' });
+    const [backBeforeScroll, footstepsBox] = await Promise.all([
+      backBtn.boundingBox(),
+      footstepsLabel.boundingBox(),
+    ]);
+    expect(backBeforeScroll).not.toBeNull();
+    expect(footstepsBox).not.toBeNull();
+    expect(backBeforeScroll!.x).toBeLessThan(40);
+    expect(backBeforeScroll!.y).toBeLessThan(40);
+    expect(backBeforeScroll!.x + backBeforeScroll!.width).toBeLessThan(footstepsBox!.x);
+
+    await settingsContent.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const backAfterScroll = await backBtn.boundingBox();
+    expect(backAfterScroll).not.toBeNull();
+    expect(backAfterScroll!.y).toBeCloseTo(backBeforeScroll!.y, 1);
+
+    // Mobile controls guide omits self-explanatory Thumbpad / Right medallions and uses larger text
+    const guideKeys = await settingsMenu.locator('.settings-menu__guide-key').allTextContents();
+    expect(guideKeys).toEqual(['Double-tap Time Capsule', 'Tap', 'Drag', 'Pinch']);
+    const guideFontSizes = await settingsMenu.evaluate(() => {
+      const title = document.querySelector('.settings-menu__guide-title') as HTMLElement;
+      const key = document.querySelector('.settings-menu__guide-key') as HTMLElement;
+      const desc = document.querySelector('.settings-menu__guide-desc') as HTMLElement;
+      return {
+        titlePx: Number.parseFloat(getComputedStyle(title).fontSize),
+        keyPx: Number.parseFloat(getComputedStyle(key).fontSize),
+        descPx: Number.parseFloat(getComputedStyle(desc).fontSize),
+      };
+    });
+    expect(guideFontSizes.titlePx).toBeGreaterThanOrEqual(18);
+    expect(guideFontSizes.keyPx).toBeGreaterThanOrEqual(16);
+    expect(guideFontSizes.descPx).toBeGreaterThanOrEqual(16);
+    await expectSingleLineControlsGuide(settingsMenu);
+
     const footstepsBtn = settingsMenu.getByRole('button', { name: 'Toggle footsteps sound' });
     await footstepsBtn.tap();
     await expect(footstepsBtn).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)');
     await expect(footstepsBtn).toHaveCSS('outline-style', 'none');
 
+    await backBtn.tap();
+    await expect(settingsMenu).toHaveClass(/is-hidden/);
+    await expect(pauseMenu).not.toHaveClass(/is-hidden/);
+
     expect(session.errors).toEqual([]);
+  });
+
+  test('covers fractional mobile viewport edges without exposing right or bottom lines', async ({ browser, baseURL }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1000, height: 500 },
+      deviceScaleFactor: 2.625,
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    try {
+      await page.setContent(`
+        <!doctype html>
+        <html>
+        <body style="margin:0;background:#000;">
+          <iframe id="f" src="${baseURL}/" style="border:0;width:914.2857px;height:411.4286px;display:block;"></iframe>
+        </body>
+        </html>
+      `);
+      const frameEl = page.locator('#f');
+      const frame = page.frameLocator('#f');
+      await frame.locator('#boot.done').waitFor({ state: 'attached', timeout: 15_000 });
+      await frame.locator('.fullscreen-gate__circle').click();
+      await frame.locator('.main-menu .main-menu__start').click();
+
+      const childFrame = page.frames().find((fr) => fr.url().includes(baseURL!));
+      expect(childFrame).toBeTruthy();
+      await childFrame!.evaluate(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 't' }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 't' }));
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 't' }));
+        document.documentElement.style.background = '#ff00ff';
+        document.body.style.background = '#00ff00';
+      });
+      await waitForFrames(page, 4);
+
+      const inlineStyle = await childFrame!.evaluate(() => {
+        const c = document.getElementById('game')!;
+        return { width: c.style.width, height: c.style.height };
+      });
+      expect(inlineStyle).toEqual({ width: '', height: '' });
+
+      const shot = await frameEl.screenshot({ scale: 'device' });
+      const b64 = shot.toString('base64');
+      const edges = await page.evaluate(async (pngB64) => {
+        const img = new Image();
+        await new Promise<void>((res, rej) => {
+          img.onload = () => res();
+          img.onerror = () => rej(new Error('Failed to decode screenshot'));
+          img.src = `data:image/png;base64,${pngB64}`;
+        });
+        const c = document.createElement('canvas');
+        c.width = img.width;
+        c.height = img.height;
+        const ctx = c.getContext('2d')!;
+        ctx.drawImage(img, 0, 0);
+        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        const px = (x: number, y: number): [number, number, number] => {
+          const idx = (y * c.width + x) * 4;
+          return [d[idx], d[idx + 1], d[idx + 2]];
+        };
+        return {
+          right: px(c.width - 2, Math.floor(c.height / 2)),
+          bottom: px(Math.floor(c.width / 2), c.height - 2),
+        };
+      }, b64);
+
+      // No green/magenta HTML/body bleed along right or bottom edges
+      expect(edges.right[1]).toBeLessThan(100);
+      expect(edges.bottom[1]).toBeLessThan(100);
+    } finally {
+      await context.close();
+    }
   });
 
   test('blocks vertical portrait orientation with rotate overlay and centers character once rotated to landscape', async ({ page }) => {
