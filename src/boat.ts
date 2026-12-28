@@ -1,5 +1,6 @@
 import { Graphics, Sprite, type Texture } from 'pixi.js';
 import { PAL } from './palette.ts';
+import { clamp } from './rng.ts';
 import { isWalkable, nearestRiverCoords, riverPoint } from './world.ts';
 import type { Character } from './character.ts';
 import type { Input } from './input.ts';
@@ -69,6 +70,76 @@ export function findDisembarkPoint(world: World, bx: number, by: number): Vec2 |
   return null;
 }
 
+const DEFAULT_BOAT_INTERVAL = 1000;
+const MIN_BOAT_SPACING = 520;
+const RIVER_EDGE_MARGIN = 260;
+
+function riverWidthAt(world: World, idx: number): number {
+  const clamped = Math.max(0, Math.min(world.river.left.length - 1, Math.round(idx)));
+  const l = world.river.left[clamped];
+  const r = world.river.right[clamped];
+  return Math.hypot(r.x - l.x, r.y - l.y);
+}
+
+function isFarEnough(pt: Vec2, existing: readonly Vec2[], minSpacing: number): boolean {
+  const minSq = minSpacing * minSpacing;
+  for (const e of existing) {
+    const dx = pt.x - e.x;
+    const dy = pt.y - e.y;
+    if (dx * dx + dy * dy < minSq) return false;
+  }
+  return true;
+}
+
+function buildBankUs(width: number, leftBank: boolean): number[] {
+  const dists = [58, 46, 70, 82];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const d of dists) {
+    const uEdge = clamp(d / Math.max(120, width), 0.06, 0.34);
+    const u = Number((leftBank ? uEdge : 1 - uEdge).toFixed(4));
+    if (!seen.has(u)) {
+      seen.add(u);
+      out.push(u);
+    }
+  }
+  return out;
+}
+
+function findAnchorNearIndex(
+  world: World,
+  baseIdx: number,
+  preferLeft: boolean,
+  existing: readonly Vec2[] = [],
+  minSpacing = MIN_BOAT_SPACING
+): Vec2 | null {
+  const maxRiverIdx = world.river.center.length - 3;
+  const sideOrder = [preferLeft, !preferLeft];
+
+  for (const leftBank of sideOrder) {
+    for (const maxDisembarkDist of [86, Infinity]) {
+      for (let offset = 0; offset <= 16; offset++) {
+        for (const sign of offset === 0 ? [0] : [1, -1]) {
+          const idx = clamp(baseIdx + offset * sign, 2, maxRiverIdx);
+          const width = riverWidthAt(world, idx);
+          for (const uStep of buildBankUs(width, leftBank)) {
+            const pt = riverPoint(world.river, idx, uStep);
+            if (!isBoatWater(world, pt.x, pt.y)) continue;
+            if (!isFarEnough(pt, existing, minSpacing)) continue;
+            const disembark = findDisembarkPoint(world, pt.x, pt.y);
+            if (!disembark) continue;
+            if (Math.hypot(disembark.x - pt.x, disembark.y - pt.y) <= maxDisembarkDist) {
+              return { x: pt.x, y: pt.y };
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
  * Finds a river-edge anchor point near the player's starting location.
  */
@@ -78,22 +149,97 @@ export function findBoatAnchor(world: World): Vec2 {
   const right = riverPoint(world.river, rc.i, 1);
   const dLeft = Math.hypot(world.start.x - left.x, world.start.y - left.y);
   const dRight = Math.hypot(world.start.x - right.x, world.start.y - right.y);
-  const targetU = dLeft <= dRight ? 0.16 : 0.84;
+  return findAnchorNearIndex(world, rc.i, dLeft <= dRight) ?? { x: rc.x, y: rc.y };
+}
 
-  // Try near the closest river index first, then scan nearby river indices if needed
-  for (let offset = 0; offset <= 16; offset++) {
-    for (const sign of offset === 0 ? [0] : [1, -1]) {
-      const idx = Math.max(2, Math.min(world.river.center.length - 3, rc.i + offset * sign));
-      for (const uStep of [targetU, targetU < 0.5 ? 0.22 : 0.78, targetU < 0.5 ? 0.28 : 0.72]) {
-        const pt = riverPoint(world.river, idx, uStep);
-        if (isBoatWater(world, pt.x, pt.y) && findDisembarkPoint(world, pt.x, pt.y)) {
-          return { x: pt.x, y: pt.y };
-        }
-      }
-    }
+/**
+ * Places moored boats at distinct arc-length intervals along the entire river,
+ * anchored on alternating walkable riverbanks and including one near spawn.
+ */
+export function findBoatAnchors(world: World, interval = DEFAULT_BOAT_INTERVAL): Vec2[] {
+  const center = world.river.center;
+  const n = center.length;
+  if (n < 6) return [findBoatAnchor(world)];
+
+  const cumArc: number[] = [0];
+  for (let i = 1; i < n; i++) {
+    cumArc.push(
+      cumArc[i - 1] + Math.hypot(center[i].x - center[i - 1].x, center[i].y - center[i - 1].y)
+    );
   }
 
-  return { x: rc.x, y: rc.y };
+  let minIdx = 2;
+  let maxIdx = n - 3;
+  let foundBounds = false;
+  for (let i = 2; i <= n - 3; i++) {
+    const p = center[i];
+    const inside =
+      p.x >= RIVER_EDGE_MARGIN &&
+      p.x <= world.W - RIVER_EDGE_MARGIN &&
+      p.y >= RIVER_EDGE_MARGIN &&
+      p.y <= world.H - RIVER_EDGE_MARGIN;
+    if (!inside) continue;
+    if (!foundBounds) {
+      minIdx = i;
+      foundBounds = true;
+    }
+    maxIdx = i;
+  }
+
+  const startAnchor = findBoatAnchor(world);
+  const startRc = nearestRiverCoords(world.river, startAnchor.x, startAnchor.y);
+  const startIsLeft = startRc.u < 0.5;
+  const startIdxClamped = clamp(startRc.i, 0, n - 1);
+  const i0 = Math.floor(startIdxClamped);
+  const i1 = Math.min(n - 1, i0 + 1);
+  const frac = startIdxClamped - i0;
+  const startArc = cumArc[i0] + (cumArc[i1] - cumArc[i0]) * frac;
+
+  const minArc = Math.min(cumArc[minIdx], startArc);
+  const maxArc = Math.max(cumArc[maxIdx], startArc);
+  const upSpan = Math.max(0, startArc - minArc);
+  const downSpan = Math.max(0, maxArc - startArc);
+  const upCount = upSpan >= interval * 0.5 ? Math.max(1, Math.round(upSpan / interval)) : 0;
+  const downCount = downSpan >= interval * 0.5 ? Math.max(1, Math.round(downSpan / interval)) : 0;
+
+  const indexAtArc = (targetArc: number): number => {
+    let best = minIdx;
+    let bestDiff = Infinity;
+    for (let i = minIdx; i <= maxIdx; i++) {
+      const diff = Math.abs(cumArc[i] - targetArc);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = i;
+      }
+    }
+    return best;
+  };
+
+  const placed: Array<{ i: number; pt: Vec2 }> = [{ i: startRc.i, pt: startAnchor }];
+  const anchors: Vec2[] = [startAnchor];
+  const spacing = Math.min(MIN_BOAT_SPACING, interval * 0.55);
+
+  const tryPlaceAtStep = (stepOffset: number, targetArc: number): void => {
+    const idx = indexAtArc(targetArc);
+    const preferLeft = Math.abs(stepOffset) % 2 === 1 ? !startIsLeft : startIsLeft;
+    const pt = findAnchorNearIndex(world, idx, preferLeft, anchors, spacing);
+    if (!pt) return;
+    const rc = nearestRiverCoords(world.river, pt.x, pt.y);
+    placed.push({ i: rc.i, pt });
+    anchors.push(pt);
+  };
+
+  for (let k = 1; k <= upCount; k++) {
+    const targetArc = startArc - (k / upCount) * upSpan;
+    tryPlaceAtStep(-k, targetArc);
+  }
+  for (let k = 1; k <= downCount; k++) {
+    const targetArc = startArc + (k / downCount) * downSpan;
+    tryPlaceAtStep(k, targetArc);
+  }
+
+  placed.sort((a, b) => a.i - b.i);
+  return placed.map((entry) => entry.pt);
 }
 
 export class Boat {
@@ -131,6 +277,8 @@ export class Boat {
   constructor(frames: BoatSprites, anchor: Vec2) {
     this.x = anchor.x;
     this.y = anchor.y;
+    const phaseHash = ((anchor.x * 0.013 + anchor.y * 0.017) % 1 + 1) % 1;
+    this.idleRippleTimer = 1.0 + phaseHash * 1.4;
     this.idleTexture = frames.idle.texture;
     this.rowingTexture = frames.rowing.texture;
 
@@ -160,6 +308,7 @@ export class Boat {
     if (this.occupied) return;
     this.occupied = true;
     this.canBoard = false;
+    this.canExit = this.atEdge;
     this.wakeTimer = 0;
     this.lastStrokeIndex = -1;
     character.updateInBoat(
@@ -184,13 +333,34 @@ export class Boat {
     return true;
   }
 
+  private static hitsOtherBoat(self: Boat, x: number, y: number, others?: readonly Boat[]): boolean {
+    if (!others) return false;
+    const rx = 104;
+    const ry = 40;
+    for (const o of others) {
+      if (o === self) continue;
+      const curNx = (self.x - o.x) / rx;
+      const curNy = (self.y - o.y) / ry;
+      const nextNx = (x - o.x) / rx;
+      const nextNy = (y - o.y) / ry;
+      const nextDistSq = nextNx * nextNx + nextNy * nextNy;
+      if (nextDistSq < 1 && nextDistSq < curNx * curNx + curNy * curNy) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   update(
     dt: number,
     t: number,
     input: Input,
     world: World,
     character: Character,
-    hooks?: BoatWaterHooks
+    hooks?: BoatWaterHooks,
+    otherBoats?: readonly Boat[],
+    inView = true,
+    allowBoard = true
   ): void {
     if (this.occupied) {
       const k = input.keys;
@@ -231,12 +401,18 @@ export class Boat {
 
       const stepX = this.vx * dt;
       const stepY = this.vy * dt;
-      if (isBoatWater(world, this.x + stepX, this.y)) {
+      if (
+        isBoatWater(world, this.x + stepX, this.y) &&
+        !Boat.hitsOtherBoat(this, this.x + stepX, this.y, otherBoats)
+      ) {
         this.x += stepX;
       } else {
         this.vx *= 0.25;
       }
-      if (isBoatWater(world, this.x, this.y + stepY)) {
+      if (
+        isBoatWater(world, this.x, this.y + stepY) &&
+        !Boat.hitsOtherBoat(this, this.x, this.y + stepY, otherBoats)
+      ) {
         this.y += stepY;
       } else {
         this.vy *= 0.25;
@@ -289,15 +465,17 @@ export class Boat {
       this.disembarkPt = findDisembarkPoint(world, this.x, this.y);
       this.atEdge = this.disembarkPt !== null;
       const dist = Math.hypot(character.x - this.x, character.y - this.y);
-      this.canBoard = this.atEdge && dist <= BOARD_DISTANCE;
+      this.canBoard = allowBoard && this.atEdge && dist <= BOARD_DISTANCE;
       this.canExit = false;
 
-      // Gentle anchored water ripples
+      // Gentle anchored water ripples (only while near view so off-screen boats don't saturate ripples)
       this.idleRippleTimer -= dt;
       if (this.idleRippleTimer <= 0) {
         this.idleRippleTimer = 2.2;
-        const rc = nearestRiverCoords(world.river, this.x, this.y);
-        hooks?.onRipple(rc.i, rc.u, 13, 0.35);
+        if (inView) {
+          const rc = nearestRiverCoords(world.river, this.x, this.y);
+          hooks?.onRipple(rc.i, rc.u, 13, 0.35);
+        }
       }
     }
 

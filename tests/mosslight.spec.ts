@@ -1,5 +1,18 @@
 import { expect, test, type Page } from '@playwright/test';
 
+interface BoatDebugHandle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  occupied: boolean;
+  steering: boolean;
+  atEdge: boolean;
+  canBoard: boolean;
+  canExit: boolean;
+  disembarkPt: { x: number; y: number } | null;
+}
+
 interface GameDebugHandle {
   app: {
     renderer: {
@@ -28,18 +41,14 @@ interface GameDebugHandle {
     hopZ: number;
     state: 'idle' | 'walk' | 'wave' | 'sit';
     facing: string;
+    flipX: boolean;
+    sprite: {
+      scale: { x: number; y: number };
+      texture: { uid: number };
+    };
   };
-  boat: {
-    x: number;
-    y: number;
-    vx: number;
-    vy: number;
-    occupied: boolean;
-    steering: boolean;
-    atEdge: boolean;
-    canBoard: boolean;
-    canExit: boolean;
-  };
+  boat: BoatDebugHandle;
+  boats: BoatDebugHandle[];
   ripples: unknown[];
   timeCycle: {
     phase: 'morning' | 'afternoon' | 'evening' | 'night';
@@ -521,6 +530,210 @@ test.describe('Mosslight browser suite', () => {
         page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.occupied)
       )
       .toBe(true);
+
+    expect(session.errors).toEqual([]);
+  });
+
+  test('places boats at distinct intervals along the entire river and supports boarding any boat', async ({
+    page,
+  }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const summary = await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      const spacings: number[] = [];
+      for (let i = 1; i < g.boats.length; i++) {
+        spacings.push(Math.hypot(g.boats[i].x - g.boats[i - 1].x, g.boats[i].y - g.boats[i - 1].y));
+      }
+      return {
+        count: g.boats.length,
+        allInWater: g.boats.every((b) => g.world.mask.at(b.x, b.y)),
+        allAtEdge: g.boats.every((b) => b.atEdge && b.disembarkPt !== null),
+        firstX: g.boats[0]?.x ?? 0,
+        lastX: g.boats[g.boats.length - 1]?.x ?? 0,
+        minSpacing: Math.min(...spacings),
+      };
+    });
+
+    expect(summary.count).toBeGreaterThanOrEqual(7);
+    expect(summary.allInWater).toBe(true);
+    expect(summary.allAtEdge).toBe(true);
+    expect(summary.firstX).toBeLessThan(800);
+    expect(summary.lastX).toBeGreaterThan(5800);
+    expect(summary.minSpacing).toBeGreaterThan(700);
+
+    // Move character to a distant boat's riverbank (boat 0 in NW and last boat in SE) and board both
+    for (const targetIdx of [0, summary.count - 1]) {
+      await page.evaluate((idx) => {
+        const g = (window as unknown as { __game: GameDebugHandle }).__game;
+        const target = g.boats[idx];
+        g.character.x = target.disembarkPt!.x;
+        g.character.y = target.disembarkPt!.y;
+      }, targetIdx);
+
+      await expect
+        .poll(async () =>
+          page.evaluate((idx) => {
+            const g = (window as unknown as { __game: GameDebugHandle }).__game;
+            return g.boat === g.boats[idx] && g.boat.canBoard;
+          }, targetIdx)
+        )
+        .toBe(true);
+
+      const promptBtn = page.locator('.boat-prompt-btn');
+      await expect(promptBtn).toContainText('Enter Boat');
+
+      await page.keyboard.press('e');
+      await expect
+        .poll(async () =>
+          page.evaluate((idx) => {
+            const g = (window as unknown as { __game: GameDebugHandle }).__game;
+            return {
+              occupiedTarget: g.boats[idx].occupied,
+              occupiedCount: g.boats.filter((b) => b.occupied).length,
+            };
+          }, targetIdx)
+        )
+        .toEqual({ occupiedTarget: true, occupiedCount: 1 });
+
+      await expect(promptBtn).toContainText('Exit Boat');
+      await page.keyboard.press('e');
+      await expect
+        .poll(async () =>
+          page.evaluate(
+            () => (window as unknown as { __game: GameDebugHandle }).__game.boats.some((b) => b.occupied)
+          )
+        )
+        .toBe(false);
+    }
+
+    // Verify boat-to-boat collision prevents overlapping hulls
+    await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      const b5 = g.boats[5];
+      g.character.x = b5.disembarkPt!.x;
+      g.character.y = b5.disembarkPt!.y;
+    });
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const g = (window as unknown as { __game: GameDebugHandle }).__game;
+          return g.boat === g.boats[5] && g.boat.canBoard;
+        })
+      )
+      .toBe(true);
+    await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boats[5].occupied)
+      )
+      .toBe(true);
+
+    await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      const b5 = g.boats[5];
+      const b6 = g.boats[6];
+      b5.x = b6.x - 140;
+      b5.y = b6.y;
+      b5.vx = 0;
+      b5.vy = 0;
+    });
+    await page.keyboard.down('d');
+    await waitForFrames(page, 40);
+    await page.keyboard.up('d');
+
+    const collisionDist = await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      return {
+        dist: Math.hypot(g.boats[5].x - g.boats[6].x, g.boats[5].y - g.boats[6].y),
+        b5LeftOfB6: g.boats[5].x < g.boats[6].x,
+      };
+    });
+    expect(collisionDist.b5LeftOfB6).toBe(true);
+    expect(collisionDist.dist).toBeGreaterThanOrEqual(100);
+
+    expect(session.errors).toEqual([]);
+  });
+
+  test('animates topleft and topright walks with 3/4 back frames for all avatars', async ({ page }) => {
+    const session = await openGame(page);
+    const expectedAvatars = ['Meadow Bunny', 'Red Panda', 'Little Owl', 'Cozy Fox', 'Cozy Frog'];
+
+    const sampleBack3qWalk = async (keys: ['w', 'a'] | ['w', 'd'], expectFlipX: boolean) => {
+      await page.keyboard.down(keys[0]);
+      await page.keyboard.down(keys[1]);
+
+      await expect
+        .poll(async () =>
+          page.evaluate(() => {
+            const g = (window as unknown as { __game: GameDebugHandle }).__game;
+            return {
+              state: g.character.state,
+              facing: g.character.facing,
+              flipX: g.character.flipX,
+            };
+          })
+        )
+        .toEqual({ state: 'walk', facing: 'up-side', flipX: expectFlipX });
+
+      // Collect texture UIDs across ~600ms (WALK_CADENCE = 7.5 fps -> >4 steps)
+      const sample = await page.evaluate(
+        (durationMs) =>
+          new Promise<{ uids: number[]; scaleX: number }>((resolve) => {
+            const g = (window as unknown as { __game: GameDebugHandle }).__game;
+            const uids = new Set<number>();
+            const start = performance.now();
+            const tick = () => {
+              uids.add(g.character.sprite.texture.uid);
+              if (performance.now() - start >= durationMs) {
+                resolve({ uids: Array.from(uids), scaleX: g.character.sprite.scale.x });
+              } else {
+                requestAnimationFrame(tick);
+              }
+            };
+            requestAnimationFrame(tick);
+          }),
+        620
+      );
+
+      await page.keyboard.up(keys[1]);
+      await page.keyboard.up(keys[0]);
+      await waitForFrames(page, 2);
+
+      return sample;
+    };
+
+    for (let i = 0; i < expectedAvatars.length; i++) {
+      const avatarLabel = expectedAvatars[i];
+      if (i > 0) {
+        await page.keyboard.press('Escape');
+        const pauseMenu = page.locator('.pause-menu');
+        await expect(pauseMenu).not.toHaveClass(/is-hidden/);
+        await pauseMenu.getByRole('button', { name: 'Main Menu' }).click();
+        await expect(page.locator('.main-menu')).not.toHaveClass(/is-hidden/);
+        await page.getByRole('button', { name: 'Next character' }).click();
+      }
+
+      await expect(page.locator('.main-menu__portrait')).toHaveAttribute('alt', avatarLabel);
+      await enterMeadow(page);
+
+      // Reset to starting meadow clearing so diagonal walking has open space
+      await page.evaluate(() => {
+        const g = (window as unknown as { __game: GameDebugHandle }).__game;
+        g.character.x = g.world.start.x;
+        g.character.y = g.world.start.y;
+      });
+
+      const topLeft = await sampleBack3qWalk(['w', 'a'], true);
+      expect(topLeft.scaleX).toBeLessThan(0);
+      expect(topLeft.uids.length).toBe(3);
+
+      const topRight = await sampleBack3qWalk(['w', 'd'], false);
+      expect(topRight.scaleX).toBeGreaterThan(0);
+      expect(topRight.uids.length).toBe(3);
+      expect(new Set(topRight.uids)).toEqual(new Set(topLeft.uids));
+    }
 
     expect(session.errors).toEqual([]);
   });

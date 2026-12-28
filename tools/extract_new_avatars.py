@@ -9,8 +9,11 @@ anti-aliased matting (preserving interior cream/white markings), and saves:
 
 Usage:
     python tools/extract_new_avatars.py
+    python tools/extract_new_avatars.py --back-3q-only
+    python tools/extract_new_avatars.py --import-back-3q red-panda=path/to/sheet.jpg
 """
 
+import argparse
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -45,6 +48,7 @@ FRAME_NAMES = [
     ["idle-front", "idle-front-3q", "idle-side", "idle-back"],
     ["walk-side-1", "walk-side-2", "wave", "sit"],
 ]
+BACK_3Q_FRAME_NAMES = ["idle-back-3q", "walk-back-3q-1", "walk-back-3q-2"]
 
 OUT_W = 260
 OUT_H = 220
@@ -130,6 +134,137 @@ def make_foot_lift_variant(base: Image.Image, side: str) -> Image.Image:
     return Image.fromarray(out, mode="RGBA")
 
 
+def _crop_and_measure_cell(
+    cell_rgba: Image.Image, label: str
+) -> tuple[Image.Image, float]:
+    """Crop an RGBA cell to its non-transparent bounds and measure foot center-X."""
+    bbox = cell_rgba.getbbox()
+    if bbox is None:
+        raise RuntimeError(f"Empty cell for {label}")
+
+    cropped = cell_rgba.crop(bbox)
+    alpha = np.array(cropped)[..., 3]
+    h, w = alpha.shape
+
+    foot_slice = alpha[max(0, int(h * 0.88)) :, :]
+    xs = np.arange(w, dtype=np.float64)[None, :]
+    weight = foot_slice.sum()
+    foot_cx = float((foot_slice * xs).sum() / weight) if weight > 0 else w / 2.0
+    return cropped, foot_cx
+
+
+def _render_aligned_frame(
+    cropped: Image.Image, foot_cx: float, scale: float, label: str
+) -> Image.Image:
+    """Scale and center a cropped pose onto the shared 2x frame canvas."""
+    cw, ch = cropped.size
+    nw = max(1, round(cw * scale))
+    nh = max(1, round(ch * scale))
+    resized = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
+
+    canvas = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
+    paste_x = round(OUT_W / 2 - foot_cx * scale)
+    paste_y = BASELINE_Y - nh
+    if paste_x < 0 or paste_x + nw > OUT_W:
+        raise RuntimeError(
+            f"{label} overflows OUT_W={OUT_W}: paste_x={paste_x}, nw={nw}"
+        )
+    if paste_y < 0:
+        raise RuntimeError(f"{label} overflows top edge: paste_y={paste_y}, nh={nh}")
+    canvas.paste(resized, (paste_x, paste_y), resized)
+    return canvas
+
+
+def _find_horizontal_cell_bounds(
+    sheet: Image.Image, count: int, white_thresh: int = 236, sat_thresh: int = 22
+) -> list[tuple[int, int]]:
+    """Split a horizontal sprite strip along empty whitespace gaps between poses."""
+    if sheet.mode == "RGBA":
+        alpha = np.array(sheet)[..., 3]
+        cols = alpha.max(axis=0) > 12
+    else:
+        rgb = np.array(sheet.convert("RGB"), dtype=np.int16)
+        lum = rgb.mean(axis=2)
+        sat = rgb.max(axis=2) - rgb.min(axis=2)
+        fg = (lum < white_thresh) | (sat > sat_thresh)
+        cols = fg.any(axis=0)
+
+    # Bridge tiny interior gaps (e.g., 1-4px separation between foot and shadow)
+    cols = ndimage.binary_closing(cols, structure=np.ones(13, dtype=bool))
+    labeled, n = ndimage.label(cols)
+    spans: list[tuple[int, int]] = []
+    for idx in range(1, n + 1):
+        xs = np.where(labeled == idx)[0]
+        if xs.size >= 16:
+            spans.append((int(xs[0]), int(xs[-1]) + 1))
+
+    if len(spans) != count:
+        step = sheet.width // count
+        return [(i * step, (i + 1) * step if i < count - 1 else sheet.width) for i in range(count)]
+
+    cuts = [0]
+    for i in range(count - 1):
+        gap_mid = (spans[i][1] + spans[i + 1][0]) // 2
+        cuts.append(gap_mid)
+    cuts.append(sheet.width)
+    return [(cuts[i], cuts[i + 1]) for i in range(count)]
+
+
+def _target_back_3q_height(frames_dir: Path) -> int:
+    """Target character height matching the avatar's existing idle-back / idle-side frames."""
+    heights: list[int] = []
+    for ref_name in ("idle-back.png", "idle-side.png"):
+        ref_path = frames_dir / ref_name
+        if ref_path.exists():
+            bbox = Image.open(ref_path).getbbox()
+            if bbox:
+                heights.append(bbox[3] - bbox[1])
+    if heights:
+        return round(sum(heights) / len(heights))
+    return TARGET_CHAR_H
+
+
+def process_back_3q_sheet(avatar_id: str, sheet_src: Path | None = None) -> None:
+    """Extract idle-back-3q, walk-back-3q-1, and walk-back-3q-2 from a 1x3 sheet."""
+    out_root = AVATARS_DIR / avatar_id
+    frames_dir = out_root / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    saved_sheet_path = out_root / "back-3q-sheet.png"
+
+    src_path = sheet_src if sheet_src is not None else saved_sheet_path
+    if not src_path.exists():
+        raise FileNotFoundError(f"Missing back-3q sheet for {avatar_id}: {src_path}")
+
+    sheet_img = Image.open(src_path)
+    needs_bg_removal = sheet_img.mode != "RGBA"
+    sw, sh = sheet_img.size
+    bounds = _find_horizontal_cell_bounds(sheet_img, len(BACK_3Q_FRAME_NAMES))
+
+    clean_sheet = Image.new("RGBA", (sw, sh), (0, 0, 0, 0)) if needs_bg_removal else None
+    crops: list[tuple[str, Image.Image, float]] = []
+
+    for name, (x0, x1) in zip(BACK_3Q_FRAME_NAMES, bounds):
+        cell = sheet_img.crop((x0, 0, x1, sh))
+        cell_rgba = remove_white_bg(cell) if needs_bg_removal else cell.convert("RGBA")
+        if clean_sheet is not None:
+            clean_sheet.paste(cell_rgba, (x0, 0), cell_rgba)
+        cropped, foot_cx = _crop_and_measure_cell(cell_rgba, f"{avatar_id}/{name}")
+        crops.append((name, cropped, foot_cx))
+
+    if clean_sheet is not None:
+        clean_sheet.save(saved_sheet_path)
+
+    target_h = _target_back_3q_height(frames_dir)
+    idle_crop_h = max(1, crops[0][1].height)
+    scale = target_h / idle_crop_h
+
+    for name, cropped, foot_cx in crops:
+        canvas = _render_aligned_frame(cropped, foot_cx, scale, f"{avatar_id}/{name}")
+        canvas.save(frames_dir / f"{name}.png")
+
+    print(f"Extracted {avatar_id} back-3q frames ({len(crops)}) into {frames_dir}")
+
+
 def process_avatar(avatar_id: str, portrait_src: Path, sheet_src: Path) -> None:
     out_root = AVATARS_DIR / avatar_id
     frames_dir = out_root / "frames"
@@ -148,7 +283,7 @@ def process_avatar(avatar_id: str, portrait_src: Path, sheet_src: Path) -> None:
         portrait_rgba = portrait_rgba.crop((x0, y0, x1, y1))
     portrait_rgba.save(out_root / "portrait.png")
 
-    # 2. Sprite sheet -> 8 core frames + 7 derived directional frames
+    # 2. Sprite sheet -> 8 core frames + derived vertical frames (+ back-3q if present)
     sheet_raw = Image.open(sheet_src).convert("RGB")
     sw, sh = sheet_raw.size
     cell_w = sw // 4
@@ -169,24 +304,8 @@ def process_avatar(avatar_id: str, portrait_src: Path, sheet_src: Path) -> None:
             cell_rgba = remove_white_bg(cell)
             clean_sheet.paste(cell_rgba, (x0, y0), cell_rgba)
 
-            bbox = cell_rgba.getbbox()
-            if bbox is None:
-                raise RuntimeError(f"Empty cell for {avatar_id}/{name} at ({row}, {col})")
-
-            cropped = cell_rgba.crop(bbox)
-            arr = np.array(cropped)
-            alpha = arr[..., 3]
-            h, w = alpha.shape
-            max_h = max(max_h, h)
-
-            foot_slice = alpha[max(0, int(h * 0.88)) :, :]
-            xs = np.arange(w, dtype=np.float64)[None, :]
-            weight = foot_slice.sum()
-            if weight > 0:
-                foot_cx = float((foot_slice * xs).sum() / weight)
-            else:
-                foot_cx = w / 2.0
-
+            cropped, foot_cx = _crop_and_measure_cell(cell_rgba, f"{avatar_id}/{name}")
+            max_h = max(max_h, cropped.height)
             crops.append((name, cropped, foot_cx))
 
     clean_sheet.save(out_root / "character-sheet.png")
@@ -195,24 +314,11 @@ def process_avatar(avatar_id: str, portrait_src: Path, sheet_src: Path) -> None:
     saved_frames: dict[str, Image.Image] = {}
 
     for name, cropped, foot_cx in crops:
-        cw, ch = cropped.size
-        nw = max(1, round(cw * scale))
-        nh = max(1, round(ch * scale))
-        resized = cropped.resize((nw, nh), Image.Resampling.LANCZOS)
-
-        canvas = Image.new("RGBA", (OUT_W, OUT_H), (0, 0, 0, 0))
-        paste_x = round(OUT_W / 2 - foot_cx * scale)
-        paste_y = BASELINE_Y - nh
-        if paste_x < 0 or paste_x + nw > OUT_W:
-            raise RuntimeError(
-                f"{avatar_id}/{name} overflows OUT_W={OUT_W}: paste_x={paste_x}, nw={nw}"
-            )
-        canvas.paste(resized, (paste_x, paste_y), resized)
-
+        canvas = _render_aligned_frame(cropped, foot_cx, scale, f"{avatar_id}/{name}")
         canvas.save(frames_dir / f"{name}.png")
         saved_frames[name] = canvas
 
-    # Derived vertical & back-3q walk/idle frames
+    # Derived vertical walk frames
     walk_front_1 = make_foot_lift_variant(saved_frames["idle-front"], "left")
     walk_front_2 = make_foot_lift_variant(saved_frames["idle-front"], "right")
     walk_back_1 = make_foot_lift_variant(saved_frames["idle-back"], "left")
@@ -222,14 +328,50 @@ def process_avatar(avatar_id: str, portrait_src: Path, sheet_src: Path) -> None:
     walk_front_2.save(frames_dir / "walk-front-2.png")
     walk_back_1.save(frames_dir / "walk-back-1.png")
     walk_back_2.save(frames_dir / "walk-back-2.png")
-    saved_frames["idle-back"].save(frames_dir / "idle-back-3q.png")
-    walk_back_1.save(frames_dir / "walk-back-3q-1.png")
-    walk_back_2.save(frames_dir / "walk-back-3q-2.png")
+
+    if (out_root / "back-3q-sheet.png").exists():
+        process_back_3q_sheet(avatar_id)
+    else:
+        saved_frames["idle-back"].save(frames_dir / "idle-back-3q.png")
+        walk_back_1.save(frames_dir / "walk-back-3q-1.png")
+        walk_back_2.save(frames_dir / "walk-back-3q-2.png")
 
     print(f"Extracted {avatar_id}: portrait + 15 frames in {frames_dir}")
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Extract avatar frames.")
+    parser.add_argument(
+        "--back-3q-only",
+        action="store_true",
+        help="Only extract 3/4 back frames from repo-local back-3q-sheet.png files.",
+    )
+    parser.add_argument(
+        "--import-back-3q",
+        action="append",
+        default=[],
+        metavar="AVATAR=PATH",
+        help="Import a raw 1x3 back-3q sheet for AVATAR, clean it, and extract frames.",
+    )
+    args = parser.parse_args()
+
+    imported: dict[str, Path] = {}
+    for spec in args.import_back_3q:
+        if "=" not in spec:
+            raise ValueError(f"Expected AVATAR=PATH, got {spec!r}")
+        avatar_id, path_str = spec.split("=", 1)
+        imported[avatar_id] = Path(path_str)
+
+    if imported:
+        for avatar_id, src_path in imported.items():
+            process_back_3q_sheet(avatar_id, src_path)
+        return
+
+    if args.back_3q_only or not ARTIFACT_DIR.exists():
+        for avatar_id in AVATAR_SOURCES:
+            process_back_3q_sheet(avatar_id)
+        return
+
     for avatar_id, paths in AVATAR_SOURCES.items():
         process_avatar(avatar_id, paths["portrait"], paths["sheet"])
 

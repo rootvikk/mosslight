@@ -6,7 +6,7 @@ import { buildWorld, sampleSparkles, sampleFlotsam, riverPoint, nearestRiverCoor
 import { TerrainLayer } from './terrain.ts';
 import { SpatialGrid } from './spatial.ts';
 import { buildSprites, loadBoatSprites, SWAY } from './sprites.ts';
-import { Boat, findBoatAnchor } from './boat.ts';
+import { Boat, findBoatAnchors } from './boat.ts';
 import { makeGrainCanvas, TAU } from './brush.ts';
 import { Camera } from './camera.ts';
 import { Input } from './input.ts';
@@ -102,15 +102,18 @@ async function boot(): Promise<void> {
   const toggleBoat = (): boolean => {
     if (mode !== 'playing') return false;
     const tNow = performance.now() / 1000;
-    if (!boat.occupied && boat.canBoard) {
-      boat.enter(character, tNow);
+    const current = getActiveBoat();
+    if (!current) {
+      const target = findNearestBoardableBoat();
+      if (!target) return false;
+      target.enter(character, tNow);
       audio.playHopSfx('splash');
-      const rc = nearestRiverCoords(world.river, boat.x, boat.y);
+      const rc = nearestRiverCoords(world.river, target.x, target.y);
       spawnRippleAt(rc.i, rc.u, 15, 0.8);
       return true;
     }
-    if (boat.occupied && boat.canExit) {
-      if (boat.exit(character, tNow)) {
+    if (current.canExit) {
+      if (current.exit(character, tNow)) {
         audio.playHopSfx('grass');
         return true;
       }
@@ -331,10 +334,49 @@ for (const p of world.props) {
   });
 }
 
-const boat = new Boat(boatSprites, findBoatAnchor(world));
-propsContainer.addChild(boat.farPaddle);
-propsContainer.addChild(boat.sprite);
-propsContainer.addChild(boat.nearPaddle);
+const boatAnchors = findBoatAnchors(world);
+const boats = boatAnchors.map((anchor) => new Boat(boatSprites, anchor));
+const getActiveBoat = (): Boat | null => boats.find((b) => b.occupied) ?? null;
+for (const boatItem of boats) {
+  propsContainer.addChild(boatItem.farPaddle);
+  propsContainer.addChild(boatItem.sprite);
+  propsContainer.addChild(boatItem.nearPaddle);
+}
+
+const findNearestBoardableBoat = (): Boat | null => {
+  let best: Boat | null = null;
+  let bestDistSq = Infinity;
+  for (const b of boats) {
+    if (!b.canBoard) continue;
+    const dx = b.x - character.x;
+    const dy = b.y - character.y;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = b;
+    }
+  }
+  return best;
+};
+
+const getPrimaryBoat = (): Boat => {
+  const active = getActiveBoat();
+  if (active) return active;
+  const boardable = findNearestBoardableBoat();
+  if (boardable) return boardable;
+  let best = boats[0];
+  let bestDistSq = Infinity;
+  for (const b of boats) {
+    const dx = b.x - character.x;
+    const dy = b.y - character.y;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      best = b;
+    }
+  }
+  return best;
+};
 
 const character = new Character(charFrames, world.start.x, world.start.y);
 propsContainer.addChild(character.shadow);
@@ -393,7 +435,17 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
   waterLife.drawFish(g, t, b);
   waterLife.drawShoreline(g, t, b);
   waterLife.drawWakes(g, t, b);
-  boat.drawWake(g, t);
+  for (const boatItem of boats) {
+    if (
+      boatItem.x < b.left - 220 ||
+      boatItem.x > b.right + 220 ||
+      boatItem.y < b.top - 220 ||
+      boatItem.y > b.bottom + 220
+    ) {
+      continue;
+    }
+    boatItem.drawWake(g, t);
+  }
 
   // Animated water shimmer
   for (const s of sparkles) {
@@ -627,16 +679,22 @@ function updateProps(dt: number, t: number): void {
     let targetBend = 0;
 
     if (p.type === 'lily') {
-      const bdx = p.x - boat.x;
-      const bdy = p.y - (boat.y - 6);
+      let overBoat = false;
       const brx = 42 + 12 * p.scale;
       const bry = 18 + 8 * p.scale;
-      const overBoat = (bdx * bdx) / (brx * brx) + (bdy * bdy) / (bry * bry) <= 1;
+      for (const boatItem of boats) {
+        const bdx = p.x - boatItem.x;
+        const bdy = p.y - (boatItem.y - 6);
+        if ((bdx * bdx) / (brx * brx) + (bdy * bdy) / (bry * bry) <= 1) {
+          overBoat = true;
+          break;
+        }
+      }
 
       const cdx = p.x - character.x;
       const cdy = (p.y - character.y) * 1.4;
       const cr = 18 + 10 * p.scale;
-      const overChar = !boat.occupied && cdx * cdx + cdy * cdy <= cr * cr;
+      const overChar = getActiveBoat() === null && cdx * cdx + cdy * cdy <= cr * cr;
 
       const pressed = overBoat || overChar;
       if (pressed) {
@@ -1024,21 +1082,35 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
 
     if (mode === 'playing') {
       timeCycle.update(dt);
-      if (!boat.occupied) {
+      if (getActiveBoat() === null) {
         character.update(dt, t, input, world, characterAudio);
       }
-      boat.update(dt, t, input, world, character, {
-        onRipple: (i, u, size, drift) => spawnRippleAt(i, u, size, drift),
-        onDisturbFish: (x, y, rad) => waterLife.disturbFishNear(x, y, t, rad),
+      const viewBounds = cam.bounds();
+      const boatHooks = {
+        onRipple: (i: number, u: number, size: number, drift: number) => spawnRippleAt(i, u, size, drift),
+        onDisturbFish: (x: number, y: number, rad: number) => waterLife.disturbFishNear(x, y, t, rad),
         onRowStroke: () => audio.playWaterPlink(),
-      });
-      boatPrompt.setState(
-        boat.occupied ? (boat.canExit ? 'exit' : 'hidden') : boat.canBoard ? 'enter' : 'hidden'
-      );
+      };
+      const boardAllowed = getActiveBoat() === null;
+      for (const boatItem of boats) {
+        const inView =
+          boatItem.x >= viewBounds.left - 140 &&
+          boatItem.x <= viewBounds.right + 140 &&
+          boatItem.y >= viewBounds.top - 140 &&
+          boatItem.y <= viewBounds.bottom + 140;
+        boatItem.update(dt, t, input, world, character, boatHooks, boats, inView, boardAllowed);
+      }
     }
-    const shouldShowHud = mode === 'playing' && (boat.occupied || character.state !== 'sit');
+    const activeBoat = getActiveBoat();
+    const shouldShowHud = mode === 'playing' && (activeBoat !== null || character.state !== 'sit');
     if (shouldShowHud !== hudVisible) {
       setHudVisible(shouldShowHud);
+    }
+    if (shouldShowHud) {
+      const boardableBoat = activeBoat ? null : findNearestBoardableBoat();
+      boatPrompt.setState(
+        activeBoat ? (activeBoat.canExit ? 'exit' : 'hidden') : boardableBoat ? 'enter' : 'hidden'
+      );
     }
 
     const lighting = timeCycle.sample();
@@ -1046,7 +1118,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     touchControls.setPhase(lighting.phase);
     boatPrompt.setPhase(lighting.phase);
 
-    const sitting = mode !== 'menu' && !boat.occupied && character.state === 'sit';
+    const sitting = mode !== 'menu' && activeBoat === null && character.state === 'sit';
     touchControls.setSitting(sitting);
     const riverSample = nearestRiverSample(character.x, character.y);
     let scenicBiasX = 0;
@@ -1065,7 +1137,10 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     cam.update(dt, input, {
       x: character.x,
       y: character.y - 30,
-      moving: mode === 'playing' && (character.state === 'walk' || (boat.occupied && (boat.steering || Math.hypot(boat.vx, boat.vy) > 15))),
+      moving:
+        mode === 'playing' &&
+        (character.state === 'walk' ||
+          (activeBoat !== null && (activeBoat.steering || Math.hypot(activeBoat.vx, activeBoat.vy) > 15))),
       sitting,
       scenicBiasX,
       scenicBiasY,
@@ -1129,7 +1204,10 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     sprites,
     terrain,
     character,
-    boat,
+    get boat() {
+      return getPrimaryBoat();
+    },
+    boats,
     timeCycle,
     audio,
     ripples,
