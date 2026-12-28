@@ -863,6 +863,23 @@ test.describe('Mosslight mobile touch UI', () => {
     const overlapsVert = boatBox!.y < waveBox!.y + waveBox!.height && boatBox!.y + boatBox!.height > waveBox!.y;
     expect(overlapsHoriz && overlapsVert).toBe(false);
 
+    // Joystick and action buttons sit comfortably inward/upward from viewport edges without crowding settings
+    const [padBox, hopBox, sitBox, settingsBox] = await Promise.all([
+      page.locator('.touch-pad').boundingBox(),
+      hopBtn.boundingBox(),
+      sitBtn.boundingBox(),
+      page.locator('.hud-settings-btn').boundingBox(),
+    ]);
+    expect(padBox).not.toBeNull();
+    expect(hopBox).not.toBeNull();
+    expect(sitBox).not.toBeNull();
+    expect(settingsBox).not.toBeNull();
+    expect(padBox!.x).toBeGreaterThanOrEqual(30);
+    expect(844 - (hopBox!.x + hopBox!.width)).toBeGreaterThanOrEqual(30);
+    expect(390 - (padBox!.y + padBox!.height)).toBeGreaterThanOrEqual(30);
+    expect(390 - (hopBox!.y + hopBox!.height)).toBeGreaterThanOrEqual(30);
+    expect(sitBox!.y).toBeGreaterThan(settingsBox!.y + settingsBox!.height + 80);
+
     // Verify uniform High renderer settings and clean touch tap styling (no blue tap highlight or focus box)
     const rendererInfo = await page.evaluate(() => {
       const g = (window as unknown as { __game: GameDebugHandle }).__game;
@@ -959,6 +976,136 @@ test.describe('Mosslight mobile touch UI', () => {
     expect(metrics.camY).toBeCloseTo(metrics.charY - 30, 1);
     expect(Math.abs(metrics.centerY - metrics.screenCenterY)).toBeLessThan(15);
     expect(metrics.feetY).toBeGreaterThan(metrics.screenCenterY + 25);
+    expect(session.errors).toEqual([]);
+  });
+
+  test('supports multi-touch pinch-to-zoom within bounds, 2-to-1 pan, and Chill Mode lock', async ({
+    page,
+  }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const touchControls = page.locator('.touch-controls');
+    const sitBtn = touchControls.getByRole('button', { name: 'Sit' });
+    const cdp = await page.context().newCDPSession(page);
+
+    const pinch = async (startHalfSpan: number, endHalfSpan: number, steps = 8) => {
+      const cx = 422;
+      const cy = 195;
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: cx - startHalfSpan, y: cy, id: 0 }],
+      });
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [
+          { x: cx - startHalfSpan, y: cy, id: 0 },
+          { x: cx + startHalfSpan, y: cy, id: 1 },
+        ],
+      });
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const span = startHalfSpan + (endHalfSpan - startHalfSpan) * t;
+        await cdp.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [
+            { x: cx - span, y: cy, id: 0 },
+            { x: cx + span, y: cy, id: 1 },
+          ],
+        });
+        await waitForFrames(page, 1);
+      }
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchEnd',
+        touchPoints: [],
+      });
+      await waitForFrames(page, 3);
+    };
+
+    const initial = await readGameState(page);
+    expect(initial.camZoom).toBeCloseTo(1.5, 2);
+
+    // Pinch out zooms in snappily within maxZoom = 2.0 and triggers no stray tap on the character
+    await pinch(50, 140);
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeGreaterThan(1.85);
+    const zoomedIn = await readGameState(page);
+    expect(zoomedIn.camZoom).toBeLessThanOrEqual(2.001);
+    expect(zoomedIn.charState).toBe('idle');
+
+    // Even a tiny (< 6px travel) two-finger touch on the bunny must not fall through as a tap
+    await pinch(40, 42, 2);
+    expect((await readGameState(page)).charState).toBe('idle');
+
+    // Pinch in zooms out within minZoom = 1.3
+    await pinch(150, 50);
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeLessThan(1.38);
+    const zoomedOut = await readGameState(page);
+    expect(zoomedOut.camZoom).toBeGreaterThanOrEqual(1.299);
+    expect(zoomedOut.charState).toBe('idle');
+
+    // Pinch to an intermediate zoom (~1.6), then verify 2-to-1 finger release continues panning cleanly
+    await pinch(60, 74, 4);
+    const prePan = await readGameState(page);
+    expect(prePan.camZoom).toBeGreaterThan(1.4);
+    expect(prePan.camZoom).toBeLessThan(1.9);
+
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [
+        { x: 360, y: 195, id: 0 },
+        { x: 480, y: 195, id: 1 },
+      ],
+    });
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [
+        { x: 355, y: 195, id: 0 },
+        { x: 485, y: 195, id: 1 },
+      ],
+    });
+    // Lift finger 0 while finger 1 remains pressed and drags left
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchMove',
+      touchPoints: [{ x: 485, y: 195, id: 1 }],
+    });
+    for (let i = 1; i <= 5; i++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: 485 - i * 18, y: 195, id: 1 }],
+      });
+      await waitForFrames(page, 1);
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    });
+    await expect
+      .poll(async () => {
+        const afterPan = await readGameState(page);
+        return Math.hypot(afterPan.camX - prePan.camX, afterPan.camY - prePan.camY);
+      })
+      .toBeGreaterThan(15);
+    expect((await readGameState(page)).charState).toBe('idle');
+
+    // Sitting locks zoom at maxZoom (2.0); pinching while seated stays locked, then restores on stand
+    await waitForFrames(page, 8);
+    const preSitZoom = (await readGameState(page)).camZoom;
+    await sitBtn.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true });
+    await sitBtn.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true });
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('sit');
+    await expect.poll(async () => (await readGameState(page)).camZoom).toBeGreaterThan(1.95);
+
+    await pinch(150, 50, 6);
+    await waitForFrames(page, 6);
+    expect((await readGameState(page)).camZoom).toBeGreaterThan(1.95);
+
+    await sitBtn.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true });
+    await sitBtn.dispatchEvent('pointerup', { pointerType: 'touch', isPrimary: true });
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('idle');
+    await expect
+      .poll(async () => Math.abs((await readGameState(page)).camZoom - preSitZoom))
+      .toBeLessThan(0.06);
+
     expect(session.errors).toEqual([]);
   });
 });

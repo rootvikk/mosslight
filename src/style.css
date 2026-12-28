@@ -651,7 +651,7 @@ html, body {
 
 .touch-controls {
   position: fixed;
-  inset: auto calc(18px + env(safe-area-inset-right, 0px)) calc(18px + env(safe-area-inset-bottom, 0px)) calc(18px + env(safe-area-inset-left, 0px));
+  inset: auto calc(clamp(32px, 5vw, 52px) + env(safe-area-inset-right, 0px)) calc(clamp(32px, 9.5vh, 48px) + env(safe-area-inset-bottom, 0px)) calc(clamp(32px, 5vw, 52px) + env(safe-area-inset-left, 0px));
   display: flex;
   align-items: flex-end;
   justify-content: space-between;

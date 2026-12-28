@@ -15,6 +15,7 @@ export interface CameraFollowTarget {
 const NORMAL_FOLLOW_RATE = 14;
 const CHILL_FOLLOW_RATE = 2.4;
 const WHEEL_ZOOM_RATE = 14;
+const PINCH_ZOOM_RATE = 32;
 const SIT_ZOOM_IN_RATE = 2.2;
 const SIT_ZOOM_OUT_RATE = 3.2;
 const WALK_ZOOM_OUT_RATE = 4.6;
@@ -49,6 +50,7 @@ export class Camera {
   private zoomAnchorX = 0;
   private zoomAnchorY = 0;
   private hasZoomAnchor = false;
+  private zoomSource: 'wheel' | 'pinch' = 'wheel';
 
   constructor(world: World, viewW: number, viewH: number) {
     this.world = world;
@@ -140,11 +142,12 @@ export class Camera {
       this.zoomAnchorX = d.zoomX;
       this.zoomAnchorY = d.zoomY;
       this.hasZoomAnchor = true;
+      this.zoomSource = d.zoomSource === 'pinch' ? 'pinch' : 'wheel';
     }
 
     if (this.zoom !== this.targetZoom) {
       const prevZoom = this.zoom;
-      let zoomRate = WHEEL_ZOOM_RATE;
+      let zoomRate = this.zoomSource === 'pinch' ? PINCH_ZOOM_RATE : WHEEL_ZOOM_RATE;
       if (sitting) {
         zoomRate = SIT_ZOOM_IN_RATE;
       } else if (!this.hasZoomAnchor) {

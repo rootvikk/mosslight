@@ -1,7 +1,11 @@
+import { clamp } from './rng.ts';
+
 export interface InputTap {
   x: number;
   y: number;
 }
+
+export type ZoomSource = 'wheel' | 'pinch' | null;
 
 export interface InputDelta {
   dx: number;
@@ -9,9 +13,24 @@ export interface InputDelta {
   zoom: number;
   zoomX: number;
   zoomY: number;
+  zoomSource: ZoomSource;
+}
+
+interface PointerPoint {
+  x: number;
+  y: number;
+}
+
+interface PinchState {
+  idA: number;
+  idB: number;
+  dist: number;
+  midX: number;
+  midY: number;
 }
 
 const TAP_MAX_TRAVEL_PX = 6;
+const MIN_PINCH_DISTANCE_PX = 10;
 
 export class Input {
   readonly canvas: HTMLCanvasElement;
@@ -24,7 +43,9 @@ export class Input {
   private zoomFactor = 1;
   private zoomX = 0;
   private zoomY = 0;
-  private _last = { x: 0, y: 0 };
+  private zoomSource: ZoomSource = null;
+  private readonly activePointers = new Map<number, PointerPoint>();
+  private pinchState: PinchState | null = null;
   private pointerTravel = 0;
   private canTap = false;
   private pendingTap: InputTap | null = null;
@@ -36,29 +57,91 @@ export class Input {
 
     canvas.addEventListener('pointerdown', (e) => {
       if (!this.enabled) return;
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.dragging = true;
-      this._last = { x: e.clientX, y: e.clientY };
-      this.pointerTravel = 0;
-      this.canTap = e.pointerType !== 'mouse' || e.button === 0;
-      canvas.setPointerCapture(e.pointerId);
       canvas.classList.add('dragging');
+      if (this.activePointers.size === 1) {
+        this.pointerTravel = 0;
+        this.canTap = e.pointerType !== 'mouse' || e.button === 0;
+        this.pinchState = null;
+      } else {
+        // Multi-touch gestures must never fall through as a single-finger world tap.
+        this.canTap = false;
+        if (!this.pinchState) {
+          this.syncPinchState();
+        }
+      }
+      if (e.pointerType === 'mouse') {
+        // Capture mouse outside canvas; avoid touch capture to prevent iOS Safari multi-touch cancellation.
+        try {
+          canvas.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore synthetic events without an active native pointer.
+        }
+      }
     });
 
-    canvas.addEventListener('pointermove', (e) => {
-      if (!this.enabled || !this.dragging) return;
-      const stepDx = e.clientX - this._last.x;
-      const stepDy = e.clientY - this._last.y;
-      this.dx += stepDx;
-      this.dy += stepDy;
-      this.pointerTravel += Math.hypot(stepDx, stepDy);
-      this._last = { x: e.clientX, y: e.clientY };
-    });
+    const onPointerMove = (e: PointerEvent): void => {
+      if (!this.enabled) return;
+      const prev = this.activePointers.get(e.pointerId);
+      if (!prev) return;
 
-    const end = (e: PointerEvent, allowTap: boolean) => {
+      const stepDx = e.clientX - prev.x;
+      const stepDy = e.clientY - prev.y;
+      prev.x = e.clientX;
+      prev.y = e.clientY;
+
+      if (this.activePointers.size === 1) {
+        this.dx += stepDx;
+        this.dy += stepDy;
+        this.pointerTravel += Math.hypot(stepDx, stepDy);
+        return;
+      }
+
+      if (!this.pinchState) {
+        this.syncPinchState();
+      }
+      const pinch = this.pinchState;
+      if (!pinch || (e.pointerId !== pinch.idA && e.pointerId !== pinch.idB)) return;
+
+      const pA = this.activePointers.get(pinch.idA);
+      const pB = this.activePointers.get(pinch.idB);
+      if (!pA || !pB) {
+        this.syncPinchState();
+        return;
+      }
+
+      const newDist = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+      const newMidX = (pA.x + pB.x) / 2;
+      const newMidY = (pA.y + pB.y) / 2;
+
+      this.dx += newMidX - pinch.midX;
+      this.dy += newMidY - pinch.midY;
+      pinch.midX = newMidX;
+      pinch.midY = newMidY;
+
+      if (pinch.dist >= MIN_PINCH_DISTANCE_PX && newDist >= MIN_PINCH_DISTANCE_PX) {
+        if (newDist !== pinch.dist) {
+          const ratio = clamp(newDist / pinch.dist, 0.5, 2);
+          const rect = canvas.getBoundingClientRect();
+          this.zoomX = newMidX - rect.left;
+          this.zoomY = newMidY - rect.top;
+          this.zoomFactor *= ratio;
+          this.zoomSource = 'pinch';
+        }
+        pinch.dist = newDist;
+      } else if (newDist >= MIN_PINCH_DISTANCE_PX) {
+        pinch.dist = newDist;
+      }
+    };
+
+    const endPointer = (e: PointerEvent, allowTap: boolean): void => {
+      if (!this.activePointers.has(e.pointerId)) return;
+
       if (
         allowTap &&
         this.enabled &&
-        this.dragging &&
+        this.activePointers.size === 1 &&
         this.canTap &&
         this.pointerTravel < TAP_MAX_TRAVEL_PX
       ) {
@@ -70,13 +153,37 @@ export class Input {
         this.dx = 0;
         this.dy = 0;
       }
-      this.dragging = false;
-      this.canTap = false;
-      canvas.classList.remove('dragging');
-      if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+
+      this.activePointers.delete(e.pointerId);
+      this.releaseCapture(e.pointerId);
+
+      if (this.activePointers.size === 0) {
+        this.dragging = false;
+        this.canTap = false;
+        this.pinchState = null;
+        canvas.classList.remove('dragging');
+      } else {
+        this.dragging = true;
+        this.canTap = false;
+        if (this.activePointers.size === 1) {
+          this.pinchState = null;
+        } else if (this.pinchState && (this.pinchState.idA === e.pointerId || this.pinchState.idB === e.pointerId)) {
+          this.syncPinchState();
+        }
+      }
     };
-    canvas.addEventListener('pointerup', (e) => end(e, true));
-    canvas.addEventListener('pointercancel', (e) => end(e, false));
+
+    window.addEventListener('pointermove', onPointerMove, { capture: true });
+    window.addEventListener('pointerup', (e) => endPointer(e, true), { capture: true });
+    window.addEventListener('pointercancel', (e) => endPointer(e, false), { capture: true });
+    canvas.addEventListener('lostpointercapture', (e) => endPointer(e, false));
+
+    const preventNativeGesture = (e: Event): void => {
+      if (this.enabled) e.preventDefault();
+    };
+    canvas.addEventListener('touchmove', preventNativeGesture, { passive: false });
+    canvas.addEventListener('gesturestart', preventNativeGesture, { passive: false });
+    canvas.addEventListener('gesturechange', preventNativeGesture, { passive: false });
 
     canvas.addEventListener(
       'wheel',
@@ -87,6 +194,7 @@ export class Input {
         this.zoomX = e.clientX - rect.left;
         this.zoomY = e.clientY - rect.top;
         this.zoomFactor *= Math.exp(-e.deltaY * 0.0015);
+        this.zoomSource = 'wheel';
       },
       { passive: false }
     );
@@ -109,14 +217,59 @@ export class Input {
         this.keys.delete(k);
       }
     });
-    window.addEventListener('blur', () => {
-      this.dragging = false;
-      this.canTap = false;
-      this.pendingTap = null;
-      this.keys.clear();
-      this.unconsumedDown.clear();
-      this.pendingRelease.clear();
+
+    window.addEventListener('blur', () => this.resetTransientState());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.resetTransientState();
     });
+  }
+
+  private releaseCapture(pointerId: number): void {
+    try {
+      if (this.canvas.hasPointerCapture?.(pointerId)) this.canvas.releasePointerCapture(pointerId);
+    } catch {
+      // Ignore if capture was already released.
+    }
+  }
+
+  private resetTransientState(): void {
+    this.clearPointers();
+    this.pendingTap = null;
+    this.dx = 0;
+    this.dy = 0;
+    this.zoomFactor = 1;
+    this.zoomSource = null;
+    this.keys.clear();
+    this.unconsumedDown.clear();
+    this.pendingRelease.clear();
+  }
+
+  private syncPinchState(): void {
+    if (this.activePointers.size < 2) {
+      this.pinchState = null;
+      return;
+    }
+    const entries = this.activePointers.entries();
+    const [idA, pA] = entries.next().value as [number, PointerPoint];
+    const [idB, pB] = entries.next().value as [number, PointerPoint];
+    this.pinchState = {
+      idA,
+      idB,
+      dist: Math.hypot(pB.x - pA.x, pB.y - pA.y),
+      midX: (pA.x + pB.x) / 2,
+      midY: (pA.y + pB.y) / 2,
+    };
+  }
+
+  private clearPointers(): void {
+    for (const id of this.activePointers.keys()) {
+      this.releaseCapture(id);
+    }
+    this.activePointers.clear();
+    this.pinchState = null;
+    this.dragging = false;
+    this.canTap = false;
+    this.canvas.classList.remove('dragging');
   }
 
   setVirtualMove(x: number, y: number): void {
@@ -143,18 +296,9 @@ export class Input {
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
-      this.dragging = false;
-      this.canTap = false;
-      this.pendingTap = null;
+      this.resetTransientState();
       this.virtualMove.x = 0;
       this.virtualMove.y = 0;
-      this.canvas.classList.remove('dragging');
-      this.keys.clear();
-      this.unconsumedDown.clear();
-      this.pendingRelease.clear();
-      this.dx = 0;
-      this.dy = 0;
-      this.zoomFactor = 1;
     }
   }
 
@@ -171,10 +315,12 @@ export class Input {
       zoom: this.zoomFactor,
       zoomX: this.zoomX,
       zoomY: this.zoomY,
+      zoomSource: this.zoomFactor !== 1 ? this.zoomSource : null,
     };
     this.dx = 0;
     this.dy = 0;
     this.zoomFactor = 1;
+    this.zoomSource = null;
     for (const k of this.pendingRelease) {
       this.keys.delete(k);
     }
