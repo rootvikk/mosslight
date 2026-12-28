@@ -97,18 +97,56 @@ function resolveQualityProfile(q: GraphicsQuality, isMobile: boolean): QualityPr
   };
 }
 
+function getVisibleViewportSize(): { w: number; h: number } {
+  const vv = window.visualViewport;
+  const w = Math.max(
+    1,
+    Math.round(vv?.width ?? (document.documentElement.clientWidth || window.innerWidth))
+  );
+  const h = Math.max(
+    1,
+    Math.round(vv?.height ?? (document.documentElement.clientHeight || window.innerHeight))
+  );
+  return { w, h };
+}
+
+function isFullscreenActive(): boolean {
+  const doc = document as Document & { webkitFullscreenElement?: Element | null };
+  return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+}
+
+function tryEnterMobileFullscreen(): void {
+  const el = document.documentElement as HTMLElement & {
+    webkitRequestFullscreen?: () => Promise<void> | void;
+  };
+  if (isFullscreenActive()) return;
+  try {
+    if (typeof el.requestFullscreen === 'function') {
+      const res = el.requestFullscreen({ navigationUI: 'hide' });
+      if (res && typeof res.catch === 'function') res.catch(() => {});
+    } else if (typeof el.webkitRequestFullscreen === 'function') {
+      el.webkitRequestFullscreen();
+    }
+  } catch {
+    // Ignore when the browser rejects fullscreen (e.g. unsupported or missing gesture)
+  }
+}
+
 async function boot(): Promise<void> {
   const canvas = document.getElementById('game') as HTMLCanvasElement;
   const isMobile = detectMobileDevice();
   let graphicsQuality: GraphicsQuality = loadGraphicsQuality();
   const initialProfile = resolveQualityProfile(graphicsQuality, isMobile);
+  const initialView = getVisibleViewportSize();
 
   /* ------------------------------------------------------------------ setup */
 
   const app = new Application();
   await app.init({
     canvas,
-    resizeTo: window,
+    resizeTo: document.documentElement,
+    width: initialView.w,
+    height: initialView.h,
     resolution: initialProfile.resolution,
     autoDensity: true,
     backgroundColor: PAL.paper,
@@ -120,7 +158,7 @@ async function boot(): Promise<void> {
   app.ticker.maxFPS = initialProfile.maxFPS;
 
   const world = buildWorld(1337);
-  const cam = new Camera(world, window.innerWidth, window.innerHeight);
+  const cam = new Camera(world, initialView.w, initialView.h);
   const terrain = new TerrainLayer(world, new Rng(9001), cam.bounds());
   const [sprites, boatSprites, charFrames, fireflyFrames] = await Promise.all([
     buildSprites(),
@@ -238,7 +276,10 @@ async function boot(): Promise<void> {
 
   const menu = new MainMenu({
     onUiClick: () => audio.playUiClick(),
-    onStartClick: () => audio.playUiStart(),
+    onStartClick: () => {
+      audio.playUiStart();
+      if (isMobile) tryEnterMobileFullscreen();
+    },
     onStart: async (avatar) => {
       if (mode === 'playing') return;
       if (avatar.id === activeAvatarId) {
@@ -472,7 +513,7 @@ worldContainer.addChild(windGraphics);
 const wildlifeGraphics = new Graphics();
 worldContainer.addChild(wildlifeGraphics);
 
-const postFilter = new PostProcessFilter(grainTexture, window.innerWidth, window.innerHeight);
+const postFilter = new PostProcessFilter(grainTexture, initialView.w, initialView.h);
 postFilter.setQuality(initialProfile.postQuality);
 worldRoot.filters = [postFilter];
 worldRoot.filterArea = app.screen;
@@ -510,13 +551,46 @@ function syncViewport(w: number, h: number): void {
 }
 
 function onResize(): void {
-  app.resize();
+  const { w, h } = getVisibleViewportSize();
+  if (app.screen.width !== w || app.screen.height !== h) {
+    app.renderer.resize(w, h);
+  }
   syncViewport(app.screen.width, app.screen.height);
+}
+
+let settleResizeTimer: number | null = null;
+function scheduleSettledResize(): void {
+  onResize();
+  requestAnimationFrame(onResize);
+  if (settleResizeTimer !== null) {
+    window.clearTimeout(settleResizeTimer);
+  }
+  settleResizeTimer = window.setTimeout(() => {
+    settleResizeTimer = null;
+    onResize();
+  }, 160);
 }
 
 app.renderer.on('resize', (w: number, h: number) => syncViewport(w, h));
 window.addEventListener('resize', onResize);
 window.visualViewport?.addEventListener('resize', onResize);
+window.addEventListener('orientationchange', scheduleSettledResize);
+document.addEventListener('fullscreenchange', scheduleSettledResize);
+document.addEventListener('webkitfullscreenchange', scheduleSettledResize);
+
+if (isMobile) {
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      if (mode !== 'playing' || isFullscreenActive()) return;
+      const { w, h } = getVisibleViewportSize();
+      if (w > h) {
+        tryEnterMobileFullscreen();
+      }
+    },
+    { passive: true }
+  );
+}
 
 /* ----------------------------------------------------------------- render */
 

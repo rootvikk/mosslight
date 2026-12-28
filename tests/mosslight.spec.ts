@@ -817,4 +817,45 @@ test.describe('Mosslight mobile touch UI', () => {
 
     expect(session.errors).toEqual([]);
   });
+
+  test('keeps camera viewport and character centered after rotating from portrait to landscape', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    await page.setViewportSize({ width: 844, height: 390 });
+    await page.evaluate(() => window.dispatchEvent(new Event('orientationchange')));
+
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const g = (window as unknown as { __game: GameDebugHandle }).__game;
+          return { viewW: g.cam.viewW, viewH: g.cam.viewH };
+        })
+      )
+      .toEqual({ viewW: 844, viewH: 390 });
+
+    const metrics = await page.evaluate(() => {
+      const g = (
+        window as unknown as {
+          __game: GameDebugHandle & {
+            character: { sprite: { getBounds: () => { y: number; height: number } } };
+          };
+        }
+      ).__game;
+      const b = g.character.sprite.getBounds();
+      return {
+        camY: g.cam.y,
+        charY: g.character.y,
+        centerY: b.y + b.height / 2,
+        feetY: b.y + b.height,
+        screenCenterY: window.innerHeight / 2,
+      };
+    });
+
+    expect(metrics.camY).toBeCloseTo(metrics.charY - 30, 1);
+    expect(Math.abs(metrics.centerY - metrics.screenCenterY)).toBeLessThan(15);
+    expect(metrics.feetY).toBeGreaterThan(metrics.screenCenterY + 25);
+    expect(session.errors).toEqual([]);
+  });
 });

@@ -7,6 +7,7 @@ html, body {
   margin: 0;
   background: #eae4d2;
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 #game {
@@ -42,7 +43,7 @@ html, body {
 
 .time-capsule {
   position: fixed;
-  top: 18px;
+  top: calc(18px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   width: 196px;
@@ -300,8 +301,8 @@ html, body {
 
 .hud-settings-btn {
   position: fixed;
-  top: 18px;
-  right: 22px;
+  top: calc(18px + env(safe-area-inset-top, 0px));
+  right: calc(22px + env(safe-area-inset-right, 0px));
   width: 48px;
   height: 48px;
   padding: 0;
@@ -628,7 +629,7 @@ html, body {
 
 .touch-controls {
   position: fixed;
-  inset: auto 18px 18px 18px;
+  inset: auto calc(18px + env(safe-area-inset-right, 0px)) calc(18px + env(safe-area-inset-bottom, 0px)) calc(18px + env(safe-area-inset-left, 0px));
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
