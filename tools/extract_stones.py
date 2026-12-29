@@ -1,9 +1,8 @@
-"""Turn the cropped stone tiles in assets/ into transparent game sprites.
+"""Convert assets/stone{1,2}.png into transparent 2x game sprites.
 
-Both crops are warm-grey boulders painted on green/blue ground. This script
-keeps the warm-grey stone and its dark ink line (plus the little grass strokes
-that hug its base), drops the surrounding ground, adds a fresh soft olive
-ground shadow and writes a 2x RGBA sprite anchored at bottom-centre.
+Removes the flat cream-white paper background via border-connected flood fill,
+resizes to consistent 2x sprite resolution, composites a soft olive ground
+shadow, and writes assets/stone{1,2}-sprite.png.
 
     python tools/extract_stones.py
 
@@ -15,63 +14,79 @@ from pathlib import Path
 import sys
 
 import numpy as np
-from scipy import ndimage
+from PIL import Image, ImageDraw, ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sprite_common import ASSETS, export_sprite, fill_small_holes, largest, load_crop  # noqa: E402
+from extract_region_props import remove_paper_bg  # noqa: E402
+from sprite_common import ASSETS, SHADOW_ALPHA, SHADOW_COLOR, soft_alpha  # noqa: E402
 
-# Ground-contact centre (x, y) in crop pixels — the anchor of each sprite.
-BASES = {
-    1: (55, 88),
-    2: (38, 61),
-}
-
-# Ground shadow blobs per stone, in crop pixels: (cx, cy, rx, ry, angle_deg).
-SHADOWS = {
-    1: [(56, 87, 38, 9, 0), (38, 89, 19, 6, -3), (76, 88, 17, 5.5, 4)],
-    2: [(36, 60, 24, 7, 0), (58, 58, 8, 3.5, 0)],
-}
-
-SHADOW_ALPHA = 0.44
-
-# Box around each boulder in crop pixels. Stone 1's right edge is kept clear of
-# the yellow grass bank / pale water fringe that runs alongside it.
-ROIS = {
-    1: lambda xx, yy: (xx >= 10) & (xx <= 95) & (yy >= 14) & (yy <= 90),
-    2: lambda xx, yy: (xx >= 6) & (xx <= 68) & (yy >= 10) & (yy <= 65),
+SPECS = {
+    "stone1": {"max_w": 184, "max_h": 160, "pad_bottom": 12},
+    "stone2": {"max_w": 148, "max_h": 124, "pad_bottom": 10},
 }
 
 
-def stone_candidate(r, g, b, lum):
-    """Warm grey stone, its dark ink line, and base grass strokes — not the
-    saturated green/yellow tile, bank grass or pale blue water."""
-    return (r >= g - 6) & (r - b < 58) & (r - b > 4) & (lum < 242) & (g - r < 12)
+def extract(name: str) -> tuple[int, int]:
+    raw_png = ASSETS / f"{name}.png"
+    rgb = np.array(Image.open(raw_png).convert("RGB")).astype(np.float32)
+    spec = SPECS[name]
+    fg = remove_paper_bg(rgb, interior_bg=False)
+    alpha = soft_alpha(fg)
 
+    ys, xs = np.where(alpha > 0.05)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
 
-def mask_stone(i):
-    rgb = load_crop(f"stone{i}")
-    h, w, _ = rgb.shape
-    r, g, b = rgb[..., 0], rgb[..., 1], rgb[..., 2]
-    lum = 0.299 * r + 0.587 * g + 0.114 * b
-    yy, xx = np.mgrid[0:h, 0:w]
+    crop_rgb = np.clip(rgb[y0:y1, x0:x1], 0, 255).astype(np.uint8)
+    crop_a = np.clip(alpha[y0:y1, x0:x1] * 255, 0, 255).astype(np.uint8)
+    pil_fg = Image.fromarray(np.dstack([crop_rgb, crop_a]), mode="RGBA")
 
-    cand = stone_candidate(r, g, b, lum) & ROIS[i](xx, yy)
-    m = largest(cand)
-    m = fill_small_holes(m, 30)
-    # close 1px ink nicks along the silhouette where the line fades into grass
-    m = ndimage.binary_closing(m, structure=np.ones((2, 2)))
-    return rgb, largest(m)
+    scale = min(spec["max_w"] / pil_fg.width, spec["max_h"] / pil_fg.height)
+    tw = max(2, int(round(pil_fg.width * scale)))
+    th = max(2, int(round(pil_fg.height * scale)))
+    pil_fg = pil_fg.resize((tw, th), Image.LANCZOS)
 
+    pad_x = 12
+    pad_top = 8
+    pad_bottom = spec["pad_bottom"]
+    W = ((tw + pad_x * 2 + 1) // 2) * 2
+    H = ((th + pad_top + pad_bottom + 1) // 2) * 2
 
-def extract(i, factor=2):
-    rgb, mask = mask_stone(i)
-    return export_sprite(
-        rgb, mask, f"stone{i}-sprite.png", BASES[i], SHADOWS[i],
-        pad_top=4, pad_side=6, pad_bottom=12, factor=factor, shadow_alpha=SHADOW_ALPHA,
-    )
+    out = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+
+    shad = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(shad)
+    rx = int(tw * 0.36)
+    ry = max(7, int(pad_bottom * 0.85))
+    cx = W // 2
+    cy = H - pad_bottom
+    d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=255)
+    shad = shad.filter(ImageFilter.GaussianBlur(radius=6))
+    shad_arr = np.array(shad, dtype=np.float32) / 255.0 * SHADOW_ALPHA
+    fade_start = max(0, H - pad_bottom)
+    if H - 1 > fade_start:
+        ys_fade = np.arange(fade_start, H, dtype=np.float32)
+        t = (ys_fade - fade_start) / float(H - 1 - fade_start)
+        shad_arr[fade_start:H, :] *= 0.5 * (1.0 + np.cos(np.pi * t))[:, None]
+    shad_rgba = np.zeros((H, W, 4), dtype=np.uint8)
+    shad_rgba[..., 0] = SHADOW_COLOR[0]
+    shad_rgba[..., 1] = SHADOW_COLOR[1]
+    shad_rgba[..., 2] = SHADOW_COLOR[2]
+    shad_rgba[..., 3] = np.clip(shad_arr * 255, 0, 255).astype(np.uint8)
+    out = Image.alpha_composite(out, Image.fromarray(shad_rgba, mode="RGBA"))
+
+    ox = (W - tw) // 2
+    oy = pad_top
+    fg_layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    fg_layer.paste(pil_fg, (ox, oy))
+    out = Image.alpha_composite(out, fg_layer)
+
+    out_path = ASSETS / f"{name}-sprite.png"
+    out.save(out_path)
+    return W // 2, H // 2
 
 
 if __name__ == "__main__":
-    for i in (1, 2):
-        w, h = extract(i)
-        print(f"stone{i}-sprite.png  {w * 2}x{h * 2}px (2x)  logical {w}x{h}  anchor {BASES[i]}")
+    for name in SPECS:
+        lw, lh = extract(name)
+        print(f"{name}-sprite.png  {lw * 2}x{lh * 2}px (2x)  logical {lw}x{lh}")

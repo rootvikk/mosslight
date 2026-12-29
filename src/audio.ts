@@ -418,6 +418,45 @@ export class AudioManager {
     this.playTone(659.25, now + 0.08, 0.35, 0.04, 'sine');
   }
 
+  playFireflyCatchSfx(tier: 'gold' | 'amber' | 'blue'): void {
+    if (!this.canPlaySfx() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (tier === 'blue') {
+      this.playTone(880, now, 0.16, 0.08, 'sine');
+      this.playTone(1174.66, now + 0.05, 0.22, 0.07, 'sine');
+      this.playTone(1567.98, now + 0.1, 0.28, 0.06, 'triangle');
+    } else if (tier === 'amber') {
+      this.playTone(739.99, now, 0.16, 0.07, 'sine');
+      this.playTone(987.77, now + 0.055, 0.24, 0.06, 'sine');
+    } else {
+      this.playTone(659.25, now, 0.15, 0.065, 'sine');
+      this.playTone(880, now + 0.045, 0.2, 0.05, 'sine');
+    }
+  }
+
+  playFireflyReleaseSfx(): void {
+    if (!this.canPlaySfx() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
+    notes.forEach((freq, idx) => {
+      this.playTone(freq, now + idx * 0.055, 0.32, 0.055, 'sine');
+    });
+  }
+
+  playMinigameCueSfx(kind: 'start' | 'end'): void {
+    if (!this.canPlaySfx() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (kind === 'start') {
+      this.playTone(440, now, 0.18, 0.06, 'triangle');
+      this.playTone(554.37, now + 0.07, 0.22, 0.06, 'sine');
+      this.playTone(659.25, now + 0.14, 0.32, 0.06, 'sine');
+    } else {
+      this.playTone(659.25, now, 0.18, 0.06, 'sine');
+      this.playTone(523.25, now + 0.09, 0.26, 0.055, 'triangle');
+      this.playTone(392.0, now + 0.18, 0.35, 0.05, 'sine');
+    }
+  }
+
   /* ---------------------------------------------------------------- private */
 
   private canPlaySfx(): boolean {

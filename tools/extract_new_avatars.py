@@ -19,6 +19,8 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from clean_character_shadows import strip_baked_shadow
+
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT_DIR = Path(
     r"C:\Users\Viraj\.gemini\antigravity-cli\brain\c2fe4dfc-7da8-41da-9d17-3ca0af0dce76"
@@ -260,6 +262,7 @@ def process_back_3q_sheet(avatar_id: str, sheet_src: Path | None = None) -> None
 
     for name, cropped, foot_cx in crops:
         canvas = _render_aligned_frame(cropped, foot_cx, scale, f"{avatar_id}/{name}")
+        canvas = strip_baked_shadow(canvas)
         canvas.save(frames_dir / f"{name}.png")
 
     print(f"Extracted {avatar_id} back-3q frames ({len(crops)}) into {frames_dir}")
@@ -286,7 +289,6 @@ def process_avatar(avatar_id: str, portrait_src: Path, sheet_src: Path) -> None:
     # 2. Sprite sheet -> 8 core frames + derived vertical frames (+ back-3q if present)
     sheet_raw = Image.open(sheet_src).convert("RGB")
     sw, sh = sheet_raw.size
-    cell_w = sw // 4
     cell_h = sh // 2
 
     # Save cleaned RGBA sheet for reference
@@ -296,11 +298,12 @@ def process_avatar(avatar_id: str, portrait_src: Path, sheet_src: Path) -> None:
     max_h = 1
 
     for row in range(2):
-        for col in range(4):
+        row_img = sheet_raw.crop((0, row * cell_h, sw, (row + 1) * cell_h))
+        row_bounds = _find_horizontal_cell_bounds(row_img, 4)
+        for col, (x0, x1) in enumerate(row_bounds):
             name = FRAME_NAMES[row][col]
-            x0 = col * cell_w
             y0 = row * cell_h
-            cell = sheet_raw.crop((x0, y0, x0 + cell_w, y0 + cell_h))
+            cell = sheet_raw.crop((x0, y0, x1, y0 + cell_h))
             cell_rgba = remove_white_bg(cell)
             clean_sheet.paste(cell_rgba, (x0, y0), cell_rgba)
 
@@ -315,6 +318,7 @@ def process_avatar(avatar_id: str, portrait_src: Path, sheet_src: Path) -> None:
 
     for name, cropped, foot_cx in crops:
         canvas = _render_aligned_frame(cropped, foot_cx, scale, f"{avatar_id}/{name}")
+        canvas = strip_baked_shadow(canvas)
         canvas.save(frames_dir / f"{name}.png")
         saved_frames[name] = canvas
 

@@ -17,7 +17,7 @@ export interface TimeLighting {
   fireflyFactor: number;
   nightFactor: number;
   daylightFactor: number;
-  waterGlintColor: string;
+  waterGlintColor: number;
   waterGlintAlpha: number;
 }
 
@@ -107,12 +107,11 @@ function lerpRgb(
   return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
 }
 
-function rgbToHex(rgb: readonly [number, number, number]): string {
-  const toHex = (v: number): string =>
-    Math.max(0, Math.min(255, Math.round(v * 255)))
-      .toString(16)
-      .padStart(2, '0');
-  return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`;
+function rgbToInt(rgb: readonly [number, number, number]): number {
+  const r = Math.max(0, Math.min(255, Math.round(rgb[0] * 255)));
+  const g = Math.max(0, Math.min(255, Math.round(rgb[1] * 255)));
+  const b = Math.max(0, Math.min(255, Math.round(rgb[2] * 255)));
+  return (r << 16) | (g << 8) | b;
 }
 
 export interface TimeCycleOptions {
@@ -195,7 +194,7 @@ export class TimeCycle {
     const eveGlint: [number, number, number] = [1.0, 0.86, 0.66];
     const nightGlint: [number, number, number] = [0.74, 0.83, 0.97];
     const baseGlint = lerpRgb(dayGlint, eveGlint, eveningTint);
-    const waterGlintColor = rgbToHex(lerpRgb(baseGlint, nightGlint, nightFactor));
+    const waterGlintColor = rgbToInt(lerpRgb(baseGlint, nightGlint, nightFactor));
 
     return {
       phase,

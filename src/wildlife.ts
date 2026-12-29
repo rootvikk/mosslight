@@ -1,5 +1,5 @@
 import type { Graphics } from 'pixi.js';
-import { PAL } from './palette.ts';
+import { PAL_INT } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
 import { riverPoint } from './world.ts';
 import { sampleGust } from './wind.ts';
@@ -34,8 +34,8 @@ interface Butterfly {
   flapPhase: number;
   flapSpeed: number;
   size: number;
-  color: string;
-  accent: string;
+  color: number;
+  accent: number;
   isMoth: boolean;
   targetIsFlower: boolean;
   visitingPlayer: boolean;
@@ -61,7 +61,7 @@ interface Dragonfly {
   angle: number;
   wingPhase: number;
   size: number;
-  bodyColor: string;
+  bodyColor: number;
   hoverAnchorX: number;
   hoverAnchorY: number;
   nearLily: boolean;
@@ -78,18 +78,18 @@ interface Bird {
   flapPhase: number;
   flapCycleTimer: number;
   flapping: boolean;
-  color: string;
+  color: number;
 }
 
-const BUTTERFLY_COLORS: ReadonlyArray<{ fill: string; accent: string; moth: boolean }> = [
-  { fill: PAL.bloom.white, accent: PAL.inkSoft, moth: false },
-  { fill: PAL.bloom.pink, accent: '#b77d89', moth: false },
-  { fill: PAL.bloom.gold, accent: '#a8873c', moth: false },
-  { fill: '#e6dcc4', accent: '#8e8068', moth: true },
-  { fill: '#d6c8ae', accent: '#6d6252', moth: true },
+const BUTTERFLY_COLORS: ReadonlyArray<{ fill: number; accent: number; moth: boolean }> = [
+  { fill: PAL_INT.bloom.white, accent: PAL_INT.inkSoft, moth: false },
+  { fill: PAL_INT.bloom.pink, accent: 0xb77d89, moth: false },
+  { fill: PAL_INT.bloom.gold, accent: 0xa8873c, moth: false },
+  { fill: 0xe6dcc4, accent: 0x8e8068, moth: true },
+  { fill: 0xd6c8ae, accent: 0x6d6252, moth: true },
 ];
 
-const DRAGONFLY_COLORS = ['#567e75', '#687f5a', '#647687', '#7b6b54'] as const;
+const DRAGONFLY_COLORS = [0x567e75, 0x687f5a, 0x647687, 0x7b6b54] as const;
 
 const CURIOUS_PERCH_OFFSETS: ReadonlyArray<readonly [number, number]> = [
   [-7, -48],
@@ -521,7 +521,7 @@ export class WildlifeSystem {
       flapPhase: this.rng.range(0, Math.PI * 2),
       flapCycleTimer: this.rng.range(1.2, 2.8),
       flapping: this.rng.chance(0.65),
-      color: this.rng.chance(0.5) ? PAL.inkSoft : '#4e463b',
+      color: this.rng.chance(0.5) ? PAL_INT.inkSoft : 0x4e463b,
     });
   }
 
@@ -704,23 +704,24 @@ export class WildlifeSystem {
       const flap = bird.flapping ? Math.sin(bird.flapPhase) : 0.25;
       const span = bird.size * (0.72 + 0.28 * Math.cos(flap * 0.8));
 
-      const rot = (lx: number, ly: number): [number, number] => [
-        sx + lx * cos - ly * sin,
-        sy + lx * sin + ly * cos,
-      ];
-
       // Soft outer shadow
-      const [lx, ly] = rot(-bird.size * 0.15, -span);
-      const [rx, ry] = rot(-bird.size * 0.15, span);
-      const [fx, fy] = rot(bird.size * 0.48, 0);
-      const [bx, by] = rot(-bird.size * 0.45, 0);
+      const wingBaseX = sx + (-bird.size * 0.15) * cos;
+      const wingBaseY = sy + (-bird.size * 0.15) * sin;
+      const lx = wingBaseX + sin * span;
+      const ly = wingBaseY - cos * span;
+      const rx = wingBaseX - sin * span;
+      const ry = wingBaseY + cos * span;
+      const fx = sx + bird.size * 0.48 * cos;
+      const fy = sy + bird.size * 0.48 * sin;
+      const bx = sx - bird.size * 0.45 * cos;
+      const by = sy - bird.size * 0.45 * sin;
 
       g.poly([fx, fy, lx, ly, bx, by, rx, ry], true);
-      g.fill({ color: PAL.ink, alpha: 0.085 * daylightFactor });
+      g.fill({ color: PAL_INT.ink, alpha: 0.085 * daylightFactor });
 
       // Slightly denser core
       g.ellipse(sx, sy, bird.size * 0.42, span * 0.28);
-      g.fill({ color: PAL.ink, alpha: 0.065 * daylightFactor });
+      g.fill({ color: PAL_INT.ink, alpha: 0.065 * daylightFactor });
     }
   }
 
@@ -751,15 +752,11 @@ export class WildlifeSystem {
 
       const cos = Math.cos(b.angle);
       const sin = Math.sin(b.angle);
-      const rot = (lx: number, ly: number): [number, number] => [
-        b.x + lx * cos - ly * sin,
-        b.y + lx * sin + ly * cos,
-      ];
 
       // Subtle airborne shadow when flying
       if (b.state === 'flying') {
         g.circle(b.x + 3, b.y + 8, b.size * 0.48);
-        g.fill({ color: PAL.ink, alpha: 0.09 });
+        g.fill({ color: PAL_INT.ink, alpha: 0.09 });
       }
 
       const open = b.state === 'perched'
@@ -768,12 +765,25 @@ export class WildlifeSystem {
       const wingSpan = b.size * open;
       const wingLen = b.size * (b.isMoth ? 0.92 : 1.05);
 
+      const b0x = b.x + wingLen * 0.25 * cos;
+      const b0y = b.y + wingLen * 0.25 * sin;
+      const b1x = b.x - wingLen * 0.3 * cos;
+      const b1y = b.y - wingLen * 0.3 * sin;
+      const tAx = b.x + wingLen * 0.55 * cos;
+      const tAy = b.y + wingLen * 0.55 * sin;
+      const mAx = b.x - wingLen * 0.15 * cos;
+      const mAy = b.y - wingLen * 0.15 * sin;
+      const hAx = b.x - wingLen * 0.55 * cos;
+      const hAy = b.y - wingLen * 0.55 * sin;
+
       for (const side of [-1, 1] as const) {
-        const [b0x, b0y] = rot(wingLen * 0.25, 0);
-        const [t0x, t0y] = rot(wingLen * 0.55, side * wingSpan * 0.95);
-        const [m0x, m0y] = rot(-wingLen * 0.15, side * wingSpan * 0.85);
-        const [h0x, h0y] = rot(-wingLen * 0.55, side * wingSpan * 0.52);
-        const [b1x, b1y] = rot(-wingLen * 0.3, 0);
+        const sw = side * wingSpan;
+        const t0x = tAx - sw * 0.95 * sin;
+        const t0y = tAy + sw * 0.95 * cos;
+        const m0x = mAx - sw * 0.85 * sin;
+        const m0y = mAy + sw * 0.85 * cos;
+        const h0x = hAx - sw * 0.52 * sin;
+        const h0y = hAy + sw * 0.52 * cos;
 
         g.poly([b0x, b0y, t0x, t0y, m0x, m0y, h0x, h0y, b1x, b1y], true);
         g.fill({ color: b.color, alpha: 0.88 });
@@ -781,11 +791,13 @@ export class WildlifeSystem {
       }
 
       // Slender body
-      const [headX, headY] = rot(wingLen * 0.42, 0);
-      const [tailX, tailY] = rot(-wingLen * 0.45, 0);
+      const headX = b.x + wingLen * 0.42 * cos;
+      const headY = b.y + wingLen * 0.42 * sin;
+      const tailX = b.x - wingLen * 0.45 * cos;
+      const tailY = b.y - wingLen * 0.45 * sin;
       g.moveTo(headX, headY);
       g.lineTo(tailX, tailY);
-      g.stroke({ color: PAL.inkSoft, width: 1.05, alpha: 0.85, cap: 'round' });
+      g.stroke({ color: b.accent, width: 0.85, alpha: 0.82, cap: 'round' });
     }
   }
 
@@ -802,44 +814,59 @@ export class WildlifeSystem {
 
       const cos = Math.cos(d.angle);
       const sin = Math.sin(d.angle);
-      const rot = (lx: number, ly: number): [number, number] => [
-        d.x + lx * cos - ly * sin,
-        d.y + lx * sin + ly * cos,
-      ];
 
       // Tiny water shadow beneath
       g.ellipse(d.x + 3, d.y + 9, d.size * 0.6, d.size * 0.16);
-      g.fill({ color: PAL.ink, alpha: 0.08 });
+      g.fill({ color: PAL_INT.ink, alpha: 0.08 });
 
       // Shimmering translucent wings (two pairs)
       const shimmer = 0.72 + 0.28 * Math.sin(d.wingPhase);
       const wSpan = d.size * 1.15 * shimmer;
+      const f0x = d.x + d.size * 0.2 * cos;
+      const f0y = d.y + d.size * 0.2 * sin;
+      const f1Ax = d.x + d.size * 0.08 * cos;
+      const f1Ay = d.y + d.size * 0.08 * sin;
+      const f2Ax = d.x - d.size * 0.12 * cos;
+      const f2Ay = d.y - d.size * 0.12 * sin;
+      const h0x = d.x + d.size * 0.05 * cos;
+      const h0y = d.y + d.size * 0.05 * sin;
+      const h1Ax = d.x - d.size * 0.18 * cos;
+      const h1Ay = d.y - d.size * 0.18 * sin;
+      const h2Ax = d.x - d.size * 0.32 * cos;
+      const h2Ay = d.y - d.size * 0.32 * sin;
+
       for (const side of [-1, 1] as const) {
+        const sw = side * wSpan;
         // Forewing
-        const [f0x, f0y] = rot(d.size * 0.2, 0);
-        const [f1x, f1y] = rot(d.size * 0.08, side * wSpan);
-        const [f2x, f2y] = rot(-d.size * 0.12, side * wSpan * 0.88);
+        const f1x = f1Ax - sw * sin;
+        const f1y = f1Ay + sw * cos;
+        const f2x = f2Ax - sw * 0.88 * sin;
+        const f2y = f2Ay + sw * 0.88 * cos;
         g.poly([f0x, f0y, f1x, f1y, f2x, f2y], true);
-        g.fill({ color: PAL.water.glint, alpha: 0.45 });
-        g.stroke({ color: PAL.inkSoft, width: 0.5, alpha: 0.3, cap: 'round' });
+        g.fill({ color: PAL_INT.water.glint, alpha: 0.45 });
+        g.stroke({ color: d.bodyColor, width: 0.4, alpha: 0.28, cap: 'round' });
 
         // Hindwing
-        const [h0x, h0y] = rot(d.size * 0.05, 0);
-        const [h1x, h1y] = rot(-d.size * 0.18, side * wSpan * 0.86);
-        const [h2x, h2y] = rot(-d.size * 0.32, side * wSpan * 0.66);
+        const h1x = h1Ax - sw * 0.86 * sin;
+        const h1y = h1Ay + sw * 0.86 * cos;
+        const h2x = h2Ax - sw * 0.66 * sin;
+        const h2y = h2Ay + sw * 0.66 * cos;
         g.poly([h0x, h0y, h1x, h1y, h2x, h2y], true);
-        g.fill({ color: PAL.water.light, alpha: 0.38 });
+        g.fill({ color: PAL_INT.water.light, alpha: 0.38 });
       }
 
       // Elongated body
-      const [noseX, noseY] = rot(d.size * 0.46, 0);
-      const [tailX, tailY] = rot(-d.size * 0.95, 0);
+      const noseX = d.x + d.size * 0.46 * cos;
+      const noseY = d.y + d.size * 0.46 * sin;
+      const tailX = d.x - d.size * 0.95 * cos;
+      const tailY = d.y - d.size * 0.95 * sin;
       g.moveTo(noseX, noseY);
       g.lineTo(tailX, tailY);
       g.stroke({ color: d.bodyColor, width: 1.5, alpha: 0.9, cap: 'round' });
 
       // Thorax glint
-      const [tx, ty] = rot(d.size * 0.24, 0);
+      const tx = d.x + d.size * 0.24 * cos;
+      const ty = d.y + d.size * 0.24 * sin;
       g.circle(tx, ty, 1.3);
       g.fill({ color: d.bodyColor, alpha: 0.95 });
     }
@@ -858,28 +885,35 @@ export class WildlifeSystem {
 
       const cos = Math.cos(bird.angle);
       const sin = Math.sin(bird.angle);
-      const rot = (lx: number, ly: number): [number, number] => [
-        bird.x + lx * cos - ly * sin,
-        bird.y + lx * sin + ly * cos,
-      ];
 
       const flap = bird.flapping ? Math.sin(bird.flapPhase) : -0.2;
       const span = bird.size * (0.78 + 0.22 * Math.cos(flap * 0.85));
       const sweep = -bird.size * (0.32 - flap * 0.22);
 
       // Left & right curved wings
+      const rootX = bird.x + bird.size * 0.1 * cos;
+      const rootY = bird.y + bird.size * 0.1 * sin;
+      const ctrlAx = bird.x + bird.size * 0.22 * cos;
+      const ctrlAy = bird.y + bird.size * 0.22 * sin;
+      const tipAx = bird.x + sweep * cos;
+      const tipAy = bird.y + sweep * sin;
+
       for (const side of [-1, 1] as const) {
-        const [rootX, rootY] = rot(bird.size * 0.1, 0);
-        const [ctrlX, ctrlY] = rot(bird.size * 0.22, side * span * 0.55);
-        const [tipX, tipY] = rot(sweep, side * span);
+        const ss = side * span;
+        const ctrlX = ctrlAx - ss * 0.55 * sin;
+        const ctrlY = ctrlAy + ss * 0.55 * cos;
+        const tipX = tipAx - ss * sin;
+        const tipY = tipAy + ss * cos;
         g.moveTo(rootX, rootY);
         g.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
         g.stroke({ color: bird.color, width: 2.0, alpha: 0.82, cap: 'round', join: 'round' });
       }
 
       // Small tapered body & tail
-      const [beakX, beakY] = rot(bird.size * 0.42, 0);
-      const [tailX, tailY] = rot(-bird.size * 0.46, 0);
+      const beakX = bird.x + bird.size * 0.42 * cos;
+      const beakY = bird.y + bird.size * 0.42 * sin;
+      const tailX = bird.x - bird.size * 0.46 * cos;
+      const tailY = bird.y - bird.size * 0.46 * sin;
       g.moveTo(beakX, beakY);
       g.lineTo(tailX, tailY);
       g.stroke({ color: bird.color, width: 2.1, alpha: 0.85, cap: 'round' });

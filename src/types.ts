@@ -15,6 +15,13 @@ export interface Bounds {
 
 export type RegionKind = 'meadow' | 'woods' | 'marsh' | 'scrubland';
 
+export interface BiomeWeights {
+  meadow: number;
+  woods: number;
+  marsh: number;
+  scrubland: number;
+}
+
 export interface DirtPath {
   points: Vec2[];
   width: number;
@@ -30,7 +37,6 @@ export type PropType =
   | 'lily'
   | 'flower'
   | 'stump'
-  | 'log'
   | 'mushroom';
 
 export interface Prop {
@@ -71,8 +77,10 @@ export interface World {
   props: Prop[];
   start: Vec2;
   solidGrid?: SpatialGrid<Prop>;
+  lanterns?: Vec2[];
   paths?: DirtPath[];
   regionAt?: (x: number, y: number) => RegionKind;
+  biomeWeightsAt?: (x: number, y: number) => BiomeWeights;
 }
 
 export type SparkleKind = 'arc' | 'curl' | 'double' | 'glint';
@@ -106,7 +114,7 @@ export interface Flotsam {
   spin: number;
   spinSpeed: number;
   dir: 1 | -1;
-  color: string;
+  color: number;
   phase: number;
 }
 

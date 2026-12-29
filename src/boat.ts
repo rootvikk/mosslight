@@ -1,5 +1,5 @@
 import { Graphics, Sprite, type Texture } from 'pixi.js';
-import { PAL } from './palette.ts';
+import { PAL_INT } from './palette.ts';
 import { clamp } from './rng.ts';
 import { isWalkable, nearestRiverCoords, riverPoint } from './world.ts';
 import type { Character } from './character.ts';
@@ -590,7 +590,7 @@ export class Boat {
     // Subtle waterline ring around the hull
     const ringPulse = 0.5 + 0.5 * Math.sin(t * 2.2);
     g.ellipse(this.x, this.y + 8, 46 + ringPulse * 4, 15 + ringPulse * 1.8);
-    g.stroke({ color: PAL.water.light, width: 1.3, alpha: 0.22 + speedNorm * 0.14, cap: 'round' });
+    g.stroke({ color: PAL_INT.water.light, width: 1.3, alpha: 0.22 + speedNorm * 0.14, cap: 'round' });
 
     // V-shaped bow wake & trailing foam when moving
     if (speed > 14) {
@@ -611,7 +611,7 @@ export class Boat {
         g.moveTo(bowX, bowY);
         g.quadraticCurveTo(midX, midY, endX, endY);
         g.stroke({
-          color: PAL.water.glint,
+          color: PAL_INT.water.glint,
           width: 1.6,
           alpha: 0.28 + speedNorm * 0.26,
           cap: 'round',
@@ -628,9 +628,9 @@ export class Boat {
         for (const tip of [this.nearBladeTip, this.farBladeTip]) {
           if (!tip) continue;
           g.ellipse(tip.x, tip.y, r, r * 0.48);
-          g.stroke({ color: PAL.water.light, width: 1.4, alpha: a, cap: 'round' });
+          g.stroke({ color: PAL_INT.water.light, width: 1.4, alpha: a, cap: 'round' });
           g.ellipse(tip.x, tip.y, r * 0.55, r * 0.26);
-          g.stroke({ color: PAL.water.glint, width: 1.0, alpha: a * 0.8, cap: 'round' });
+          g.stroke({ color: PAL_INT.water.glint, width: 1.0, alpha: a * 0.8, cap: 'round' });
         }
       }
     }
@@ -641,7 +641,7 @@ export class Boat {
       const rad = 10 + k * 24;
       const a = (1 - k) * 0.26;
       g.ellipse(w.x, w.y, rad, rad * 0.48);
-      g.stroke({ color: PAL.water.light, width: 1.2, alpha: a, cap: 'round' });
+      g.stroke({ color: PAL_INT.water.light, width: 1.2, alpha: a, cap: 'round' });
     }
   }
 }

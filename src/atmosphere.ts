@@ -232,8 +232,8 @@ export function createCloudShadowLayer(world: World): CloudShadowLayer {
 
 interface GlowMote extends Mote {
   kind: 'pollen' | 'firefly';
-  color: string;
-  haloColor: string;
+  color: number;
+  haloColor: number;
   pulseSpeed: number;
 }
 
@@ -247,8 +247,8 @@ interface LightningBug {
   driftY: number;
   flashPeriod: number;
   flashOffset: number;
-  color: string;
-  haloColor: string;
+  color: number;
+  haloColor: number;
 }
 
 let sharedGlowTexture: Texture | null = null;
@@ -272,7 +272,7 @@ function getDustDotTexture(): Texture {
   return sharedDustTexture;
 }
 
-function getRadialGlowTexture(): Texture {
+export function getRadialGlowTexture(): Texture {
   if (sharedGlowTexture) return sharedGlowTexture;
   const size = 128;
   const canvas = document.createElement('canvas');
@@ -302,6 +302,12 @@ export class MoteSystem {
   private dustContainer: ParticleContainer<Particle> | null = null;
   private readonly fireflySprites: Sprite[] = [];
   private readonly glowSprites: Sprite[] = [];
+  private readonly dustScratch: Mote[] = [];
+  private readonly glowScratch: GlowMote[] = [];
+  private readonly bugScratch: LightningBug[] = [];
+  private activeDustCount = 0;
+  private activeGlowCount = 0;
+  private activeFireflyCount = 0;
   private fireflyFrames: Texture[] = [];
   private fireflyContainer: Container | null = null;
   private glowContainer: Container | null = null;
@@ -332,8 +338,8 @@ export class MoteSystem {
         driftY: roaming ? rng.range(22, 46) : rng.range(12, 24),
         flashPeriod: rng.range(2.6, 4.8),
         flashOffset: rng.range(0, 5),
-        color: warmAmber ? '#ffea9f' : '#f4ffaa',
-        haloColor: warmAmber ? '#f0be4a' : '#a8ee4c',
+        color: warmAmber ? 0xffea9f : 0xf4ffaa,
+        haloColor: warmAmber ? 0xf0be4a : 0xa8ee4c,
       });
     };
 
@@ -408,8 +414,8 @@ export class MoteSystem {
           speed: isFirefly ? rng.range(0.32, 0.68) : rng.range(0.22, 0.48),
           drift: isFirefly ? rng.range(10, 26) : rng.range(6, 16),
           kind: isFirefly ? 'firefly' : 'pollen',
-          color: isFirefly ? '#e8f9a8' : '#fff0ad',
-          haloColor: isFirefly ? '#b8e86b' : '#f5d26b',
+          color: isFirefly ? 0xe8f9a8 : 0xfff0ad,
+          haloColor: isFirefly ? 0xb8e86b : 0xf5d26b,
           pulseSpeed: isFirefly ? rng.range(1.1, 1.9) : rng.range(0.7, 1.3),
         };
         this.glowGrid.insert(gm.x, gm.y, gm);
@@ -504,7 +510,7 @@ export class MoteSystem {
     x: number,
     y: number,
     radius: number,
-    tint: string,
+    tint: number,
     alpha: number
   ): number {
     if (!this.glowContainer || alpha <= 0.005 || radius <= 0.2) return idx;
@@ -532,7 +538,7 @@ export class MoteSystem {
     const nightFactor = lighting?.nightFactor ?? 0;
     const gatherActive = this.gatherBlend > 0.005 && Boolean(focus);
 
-    const visibleDust = this.dustGrid.queryBounds(b, 32);
+    const visibleDust = this.dustGrid.queryBounds(b, 32, this.dustScratch);
     if (this.dustContainer) {
       const tex = getDustDotTexture();
       const invTexHalf = 1 / (tex.width * 0.5);
@@ -563,9 +569,10 @@ export class MoteSystem {
         p.scaleY = sc;
         p.alpha = a;
       }
-      for (let i = dustIdx; i < this.dustParticles.length; i++) {
+      for (let i = dustIdx; i < this.activeDustCount; i++) {
         this.dustParticles[i].alpha = 0;
       }
+      this.activeDustCount = dustIdx;
     } else if (dustG) {
       dustG.clear();
       for (const m of visibleDust) {
@@ -575,17 +582,17 @@ export class MoteSystem {
         const a = clamp(0.16 + 0.16 * Math.sin(t * m.speed * 2 + m.phase), 0, 0.4) * (0.45 + 0.55 * pollenFactor);
         if (a < 0.01) continue;
         dustG.circle(x, y, m.r);
-        dustG.fill({ color: '#fdf8e6', alpha: a });
+        dustG.fill({ color: 0xfdf8e6, alpha: a });
       }
     }
 
-    for (const sp of this.glowSprites) {
-      sp.visible = false;
+    for (let i = 0; i < this.activeGlowCount; i++) {
+      this.glowSprites[i].visible = false;
     }
     let glowIdx = 0;
 
     const glowPad = gatherActive ? Math.round(48 + 352 * this.gatherBlend) : 48;
-    const visibleGlow = this.glowGrid.queryBounds(b, glowPad);
+    const visibleGlow = this.glowGrid.queryBounds(b, glowPad, this.glowScratch);
     for (const m of visibleGlow) {
       const kindScale = m.kind === 'firefly' ? 0.25 + 1.35 * fireflyFactor : pollenFactor;
       if (kindScale < 0.03) continue;
@@ -611,14 +618,14 @@ export class MoteSystem {
       glowIdx = this.placeGlowSprite(glowIdx, x, y, m.r * 1.4 * rScale, m.color, coreAlpha);
     }
 
-    for (const sp of this.fireflySprites) {
-      sp.visible = false;
+    for (let i = 0; i < this.activeFireflyCount; i++) {
+      this.fireflySprites[i].visible = false;
     }
 
+    let spriteIdx = 0;
     if (fireflyFactor > 0.04) {
       const bugPad = gatherActive ? Math.round(72 + 448 * this.gatherBlend) : 72;
-      const visibleBugs = this.fireflyGrid.queryBounds(b, bugPad);
-      let spriteIdx = 0;
+      const visibleBugs = this.fireflyGrid.queryBounds(b, bugPad, this.bugScratch);
       for (const bug of visibleBugs) {
         let vx = Math.cos(t * bug.speed + bug.phase) * bug.speed * bug.driftX;
         let vy = -Math.sin(t * bug.speed * 0.78 + bug.phase * 1.4) * bug.speed * 0.78 * bug.driftY;
@@ -692,6 +699,8 @@ export class MoteSystem {
         }
       }
     }
+    this.activeGlowCount = glowIdx;
+    this.activeFireflyCount = spriteIdx;
   }
 }
 
@@ -700,7 +709,7 @@ export interface MushroomGlowLayer {
   update(t: number, bounds: Bounds, lighting: TimeLighting): void;
 }
 
-const MUSHROOM_GLOW_TINTS = ['#e8f2a8', '#fff0b2', '#cde8b5'] as const;
+const MUSHROOM_GLOW_TINTS = [0xe8f2a8, 0xfff0b2, 0xcde8b5] as const;
 
 /**
  * Renders subtle bioluminescent halos around mushroom props during evening and night
@@ -709,7 +718,8 @@ const MUSHROOM_GLOW_TINTS = ['#e8f2a8', '#fff0b2', '#cde8b5'] as const;
 export function createMushroomGlowLayer(world: World): MushroomGlowLayer {
   const container = new Container();
   const tex = getRadialGlowTexture();
-  const grid = new SpatialGrid<{ x: number; y: number; scale: number; phase: number; tint: string }>(256);
+  type MushroomGlowNode = { x: number; y: number; scale: number; phase: number; tint: number };
+  const grid = new SpatialGrid<MushroomGlowNode>(256);
 
   for (const p of world.props) {
     if (p.type !== 'mushroom') continue;
@@ -724,6 +734,8 @@ export function createMushroomGlowLayer(world: World): MushroomGlowLayer {
   }
 
   const pool: Sprite[] = [];
+  const visibleScratch: MushroomGlowNode[] = [];
+  let activeCount = 0;
 
   return {
     container,
@@ -734,9 +746,9 @@ export function createMushroomGlowLayer(world: World): MushroomGlowLayer {
         return;
       }
       container.visible = true;
-      for (const sp of pool) sp.visible = false;
+      for (let i = 0; i < activeCount; i++) pool[i].visible = false;
 
-      const visible = grid.queryBounds(bounds, 80);
+      const visible = grid.queryBounds(bounds, 80, visibleScratch);
       let idx = 0;
       for (const m of visible) {
         let sp = pool[idx];
@@ -757,6 +769,7 @@ export function createMushroomGlowLayer(world: World): MushroomGlowLayer {
         sp.scale.set(sx, sx * 0.78);
         sp.alpha = 0.24 * factor * pulse;
       }
+      activeCount = idx;
     },
   };
 }
@@ -771,7 +784,7 @@ export function createPlayerNightGlow(): PlayerNightGlow {
   const sprite = new Sprite(tex);
   sprite.anchor.set(0.5, 0.5);
   sprite.blendMode = 'add';
-  sprite.tint = '#f6d48a';
+  sprite.tint = 0xf6d48a;
   sprite.visible = false;
 
   return {

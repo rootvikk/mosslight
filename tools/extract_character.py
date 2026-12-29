@@ -19,6 +19,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from clean_character_shadows import strip_baked_shadow
+
 ROOT = Path(__file__).resolve().parent.parent
 SHEET_PATH = ROOT / "assets" / "main-character" / "character-sheet.png"
 OUT_DIR = ROOT / "assets" / "main-character" / "frames"
@@ -86,6 +88,7 @@ def extract_frames() -> None:
         paste_x = round(OUT_W / 2 - foot_cx * scale)
         paste_y = BASELINE_Y - nh
         canvas.paste(resized, (paste_x, paste_y), resized)
+        canvas = strip_baked_shadow(canvas)
 
         out_path = OUT_DIR / f"{name}.png"
         canvas.save(out_path)

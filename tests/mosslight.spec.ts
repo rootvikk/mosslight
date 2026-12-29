@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+﻿import { expect, test, type Locator, type Page } from '@playwright/test';
 
 interface BoatDebugHandle {
   x: number;
@@ -47,8 +47,18 @@ interface GameDebugHandle {
     facing: string;
     flipX: boolean;
     sprite: {
+      x: number;
+      y: number;
       scale: { x: number; y: number };
       texture: { uid: number };
+    };
+    shadow: {
+      visible: boolean;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      alpha: number;
     };
   };
   boat: BoatDebugHandle;
@@ -64,6 +74,23 @@ interface GameDebugHandle {
     isMusicPlaying: () => boolean;
     getVolume: (bus: 'master' | 'music' | 'ambience' | 'sfx') => number;
   };
+  fireflyMinigame: {
+    state: 'idle' | 'active' | 'needs_release';
+    score: number;
+    bestScore: number;
+    caughtCount: number;
+    timeLeft: number;
+    duration: number;
+    caughtByTier: { gold: number; amber: number; blue: number };
+    promptState: 'hidden' | 'start' | 'day_hint' | 'release';
+    nearLantern: boolean;
+    lantern: { x: number; y: number };
+    lanterns: Array<{ x: number; y: number }>;
+    activeLanternIndex: number | null;
+    nearestLanternIndex: number;
+    activeFireflies: Array<{ x: number; y: number; tier: 'gold' | 'amber' | 'blue'; points: number }>;
+  } | null;
+  advanceFireflyTimer: (seconds: number) => void;
 }
 
 interface GameSession {
@@ -779,6 +806,475 @@ test.describe('Mosslight browser suite', () => {
 
     expect(session.errors).toEqual([]);
   });
+
+  test('evening/night firefly catching minigame with meadow lantern, hop-catch, best score, and dawn release', async ({
+    page,
+  }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const walkToward = async (
+      getTarget: () => Promise<{ x: number; y: number }>,
+      tolerance = 46,
+      maxSteps = 45
+    ) => {
+      for (let step = 0; step < maxSteps; step++) {
+        const target = await getTarget();
+        const pos = await page.evaluate(() => {
+          const g = (window as unknown as { __game: GameDebugHandle }).__game;
+          return { x: g.character.x, y: g.character.y };
+        });
+        const dx = target.x - pos.x;
+        const dy = target.y - pos.y;
+        if (Math.hypot(dx, dy) <= tolerance) return;
+
+        const keys: string[] = [];
+        if (dx < -16) keys.push('a');
+        else if (dx > 16) keys.push('d');
+        if (dy < -16) keys.push('w');
+        else if (dy > 16) keys.push('s');
+
+        for (const k of keys) await page.keyboard.down(k);
+        await waitForFrames(page, 6);
+        for (const k of keys) await page.keyboard.up(k);
+      }
+    };
+
+    const lantern = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.lantern
+    );
+
+    // 1. Walking to the lantern in morning shows dusk/night hint and cannot start round
+    await walkToward(async () => lantern, 48);
+    const lanternPrompt = page.locator('.lantern-prompt-btn');
+    await expect(lanternPrompt).not.toHaveClass(/is-hidden/);
+    await expect(lanternPrompt).toContainText('Dusk');
+    await page.keyboard.press('e');
+    const daySnap = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!
+    );
+    expect(daySnap.state).toBe('idle');
+
+    // 2. Advance to evening ('T' twice) and press E to start 60s minigame
+    await page.keyboard.press('t');
+    await page.keyboard.press('t');
+    await expect
+      .poll(async () => (await readGameState(page)).phase)
+      .toBe('evening');
+    await expect(lanternPrompt).toContainText('Catch Fireflies');
+
+    await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('active');
+
+    const fireflyHud = page.locator('.firefly-hud');
+    await expect(fireflyHud).not.toHaveClass(/is-hidden/);
+    await expect(fireflyHud).toContainText('SCORE: 0');
+
+    const activeSnap = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!
+    );
+    expect(activeSnap.timeLeft).toBeGreaterThan(50);
+    expect(activeSnap.timeLeft).toBeLessThanOrEqual(60);
+    expect(activeSnap.activeFireflies.length).toBeGreaterThanOrEqual(18);
+    const tiers = new Set(activeSnap.activeFireflies.map((b) => b.tier));
+    expect(tiers.size).toBeGreaterThanOrEqual(2);
+
+    // 3. Walk near a catchable firefly and press Space to hop and catch it
+    await walkToward(
+      async () =>
+        page.evaluate(() => {
+          const g = (window as unknown as { __game: GameDebugHandle }).__game;
+          const bugs = g.fireflyMinigame!.activeFireflies;
+          let best = bugs[0];
+          let bestDist = Infinity;
+          for (const b of bugs) {
+            const d = Math.hypot(b.x - g.character.x, b.y - (g.character.y - 20));
+            if (d < bestDist) {
+              bestDist = d;
+              best = b;
+            }
+          }
+          return { x: best.x, y: best.y + 20 };
+        }),
+      36,
+      55
+    );
+    await page.keyboard.press(' ');
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.caughtCount
+        )
+      )
+      .toBeGreaterThanOrEqual(1);
+
+    const afterCatch = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!
+    );
+    expect(afterCatch.score).toBeGreaterThanOrEqual(1);
+    expect(afterCatch.bestScore).toBe(afterCatch.score);
+
+    // 4. Advance to dawn/morning; round ends in 'needs_release' and locks replay until released
+    await page.keyboard.press('t'); // night
+    await page.keyboard.press('t'); // morning (dawn)
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('needs_release');
+
+    // Even if evening returns, lantern remains locked until caught fireflies are released
+    await page.keyboard.press('t'); // afternoon
+    await page.keyboard.press('t'); // evening
+    await expect
+      .poll(async () => (await readGameState(page)).phase)
+      .toBe('evening');
+
+    await walkToward(async () => lantern, 48);
+    await expect(lanternPrompt).toContainText('Release Fireflies');
+
+    // 5. Press E at the lantern to release caught fireflies; bestScore is preserved
+    await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('idle');
+
+    const afterRelease = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!
+    );
+    expect(afterRelease.caughtCount).toBe(0);
+    expect(afterRelease.bestScore).toBe(afterCatch.bestScore);
+    await expect(lanternPrompt).toContainText(`Best ${afterCatch.bestScore}`);
+
+    // Now pressing E starts a fresh 60s round again
+    await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('active');
+
+    // Verify 60s countdown expiration also finishes the round cleanly
+    await page.evaluate(() => {
+      (window as unknown as { __game: GameDebugHandle }).__game.advanceFireflyTimer(61);
+    });
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('idle');
+
+    // Verify bestScore persists across page reload via localStorage
+    await page.reload();
+    await page.waitForFunction(() => {
+      const boot = document.getElementById('boot');
+      const game = (window as unknown as { __game?: GameDebugHandle }).__game;
+      return Boolean(boot?.classList.contains('done') && game?.app?.renderer);
+    });
+    const persistedBest = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.bestScore
+    );
+    expect(persistedBest).toBe(afterCatch.bestScore);
+
+    expect(session.errors).toEqual([]);
+  });
+
+  test('scatters lantern stands across distant map regions with unified scoring', async ({
+    page,
+  }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const layout = await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      const ls = g.fireflyMinigame!.lanterns;
+      let minDist = Infinity;
+      let maxDist = 0;
+      for (let i = 0; i < ls.length; i++) {
+        for (let j = i + 1; j < ls.length; j++) {
+          const d = Math.hypot(ls[i].x - ls[j].x, ls[i].y - ls[j].y);
+          minDist = Math.min(minDist, d);
+          maxDist = Math.max(maxDist, d);
+        }
+      }
+      return {
+        count: ls.length,
+        minDist,
+        maxDist,
+        anyInWater: ls.some((l) => g.world.mask.at(l.x, l.y)),
+        hasWest: ls.some((l) => l.x < 1500),
+        hasEast: ls.some((l) => l.x > 5000),
+        hasNorth: ls.some((l) => l.y < 1500),
+        hasSouth: ls.some((l) => l.y > 5000),
+        lanterns: ls,
+      };
+    });
+
+    expect(layout.count).toBeGreaterThanOrEqual(12);
+    expect(layout.minDist).toBeGreaterThanOrEqual(1050);
+    expect(layout.maxDist).toBeGreaterThan(5000);
+    expect(layout.anyInWater).toBe(false);
+    expect(layout.hasWest).toBe(true);
+    expect(layout.hasEast).toBe(true);
+    expect(layout.hasNorth).toBe(true);
+    expect(layout.hasSouth).toBe(true);
+
+    // Advance to evening and start at a distant eastern/northern lantern stand
+    await page.keyboard.press('t');
+    await page.keyboard.press('t');
+    await expect.poll(async () => (await readGameState(page)).phase).toBe('evening');
+
+    const distantIdx = layout.lanterns.findIndex((l) => l.x > 4000 && l.y < 3000);
+    expect(distantIdx).toBeGreaterThan(0);
+
+    await page.evaluate((idx) => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      const target = g.fireflyMinigame!.lanterns[idx];
+      g.character.x = target.x - 42;
+      g.character.y = target.y + 8;
+    }, distantIdx);
+    await waitForFrames(page, 3);
+
+    const lanternPrompt = page.locator('.lantern-prompt-btn');
+    await expect(lanternPrompt).not.toHaveClass(/is-hidden/);
+    await expect(lanternPrompt).toContainText('Catch Fireflies');
+
+    await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('active');
+
+    const startedSnap = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!
+    );
+    expect(startedSnap.activeLanternIndex).toBe(distantIdx);
+    const closestBugDist = startedSnap.activeFireflies.reduce(
+      (min, b) =>
+        Math.min(
+          min,
+          Math.hypot(
+            b.x - startedSnap.lanterns[distantIdx].x,
+            b.y - startedSnap.lanterns[distantIdx].y
+          )
+        ),
+      Infinity
+    );
+    expect(closestBugDist).toBeLessThan(260);
+
+    // Catch a firefly near the distant lantern
+    await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      const bug = g.fireflyMinigame!.activeFireflies[0];
+      g.character.x = bug.x;
+      g.character.y = bug.y + 20;
+    });
+    await waitForFrames(page, 2);
+    await page.keyboard.press(' ');
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.caughtCount
+        )
+      )
+      .toBeGreaterThanOrEqual(1);
+
+    const afterDistantCatch = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!
+    );
+    expect(afterDistantCatch.bestScore).toBe(afterDistantCatch.score);
+
+    // End round via timer and travel to a completely different lantern to verify unified release & bestScore
+    await page.evaluate(() => {
+      (window as unknown as { __game: GameDebugHandle }).__game.advanceFireflyTimer(61);
+    });
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('needs_release');
+
+    const otherIdx = layout.lanterns.findIndex((l) => l.x < 1500 && l.y > 4000);
+    expect(otherIdx).toBeGreaterThan(0);
+
+    await page.evaluate((idx) => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      const target = g.fireflyMinigame!.lanterns[idx];
+      g.character.x = target.x - 42;
+      g.character.y = target.y + 8;
+    }, otherIdx);
+    await waitForFrames(page, 3);
+
+    await expect(lanternPrompt).toContainText('Release Fireflies');
+    await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('idle');
+
+    const afterOtherRelease = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!
+    );
+    expect(afterOtherRelease.nearestLanternIndex).toBe(otherIdx);
+    expect(afterOtherRelease.bestScore).toBe(afterDistantCatch.bestScore);
+    await expect(lanternPrompt).toContainText(`Best ${afterDistantCatch.bestScore}`);
+
+    expect(session.errors).toEqual([]);
+  });
+});
+
+test('renders basic gray overlay shadow for character across poses, hops, and boat', async ({
+  page,
+}) => {
+  const session = await openGame(page);
+  const avatarNames = ['Meadow Bunny', 'Red Panda', 'Little Owl', 'Cozy Fox', 'Cozy Frog'];
+
+  for (const avatarName of avatarNames) {
+    await page.getByRole('button', { name: new RegExp(avatarName, 'i') }).click();
+    await enterMeadow(page);
+    await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      g.character.x = g.world.start.x;
+      g.character.y = g.world.start.y;
+    });
+    await waitForFrames(page, 4);
+
+    // 1. Idle shadow overlay is visible and grounded near character.y
+    const idleSnap = await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      return {
+        shadowVisible: g.character.shadow.visible,
+        shadowWidth: g.character.shadow.width,
+        shadowY: g.character.shadow.y,
+        charY: g.character.y,
+      };
+    });
+    expect(idleSnap.shadowVisible).toBe(true);
+    expect(idleSnap.shadowWidth).toBeGreaterThan(8);
+    expect(Math.abs(idleSnap.shadowY - idleSnap.charY)).toBeLessThan(8);
+
+    // 2. Sit and Wave poses keep shadow overlay visible
+    await page.keyboard.press('c');
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('sit');
+    const sitShadowVisible = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.character.shadow.visible
+    );
+    expect(sitShadowVisible).toBe(true);
+    await page.keyboard.press('c');
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('idle');
+
+    await page.keyboard.press('e');
+    await expect.poll(async () => (await readGameState(page)).charState).toBe('wave');
+    const waveShadowVisible = await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.character.shadow.visible
+    );
+    expect(waveShadowVisible).toBe(true);
+
+    // 3. Walk left keeps shadow grounded
+    await page.keyboard.down('a');
+    await waitForFrames(page, 6);
+    const walkLeft = await page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      return {
+        flipX: g.character.flipX,
+        shadowVisible: g.character.shadow.visible,
+        shadowY: g.character.shadow.y,
+        charY: g.character.y,
+      };
+    });
+    await page.keyboard.up('a');
+    expect(walkLeft.flipX).toBe(true);
+    expect(walkLeft.shadowVisible).toBe(true);
+    expect(Math.abs(walkLeft.shadowY - walkLeft.charY)).toBeLessThan(8);
+
+    // Return to menu for next avatar
+    await page.keyboard.press('Escape');
+    const pauseMenu = page.locator('.pause-menu');
+    await expect(pauseMenu).not.toHaveClass(/is-hidden/);
+    await pauseMenu.getByRole('button', { name: 'Main Menu' }).click();
+    await expect(page.locator('.main-menu')).not.toHaveClass(/is-hidden/);
+  }
+
+  // Re-enter with Meadow Bunny to test hop grounding and boat hiding
+  await page.getByRole('button', { name: /Meadow Bunny/i }).click();
+  await enterMeadow(page);
+  await page.evaluate(() => {
+    const g = (window as unknown as { __game: GameDebugHandle }).__game;
+    g.character.x = g.world.start.x;
+    g.character.y = g.world.start.y;
+  });
+  await waitForFrames(page, 4);
+
+  // Hop: shadow stays grounded near character.y while sprite lifts
+  await page.keyboard.press(' ');
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.character.hopZ)
+    )
+    .toBeGreaterThan(2);
+  const hopSnap = await page.evaluate(() => {
+    const g = (window as unknown as { __game: GameDebugHandle }).__game;
+    return {
+      charY: g.character.y,
+      shadowY: g.character.shadow.y,
+      spriteY: g.character.sprite.y,
+      shadowVisible: g.character.shadow.visible,
+    };
+  });
+  expect(hopSnap.shadowVisible).toBe(true);
+  expect(Math.abs(hopSnap.shadowY - hopSnap.charY)).toBeLessThan(8);
+  expect(hopSnap.spriteY).toBeLessThan(hopSnap.charY - 1);
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.character.hopZ)
+    )
+    .toBe(0);
+
+  // Walk to nearest boat and board it; shadow hides while aboard
+  const boardDir = await page.evaluate(() => {
+    const g = (window as unknown as { __game: GameDebugHandle }).__game;
+    let best = g.boats[0];
+    let bestD = Infinity;
+    for (const b of g.boats) {
+      const d = Math.hypot(b.x - g.character.x, b.y - g.character.y);
+      if (d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return { bx: best.x, by: best.y };
+  });
+  await page.evaluate(({ bx, by }) => {
+    const g = (window as unknown as { __game: GameDebugHandle }).__game;
+    g.character.x = bx;
+    g.character.y = by;
+  }, boardDir);
+  await waitForFrames(page, 2);
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.canBoard)
+    )
+    .toBe(true);
+  await page.keyboard.press('e');
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.occupied)
+    )
+    .toBe(true);
+  const inBoatShadow = await page.evaluate(
+    () => (window as unknown as { __game: GameDebugHandle }).__game.character.shadow.visible
+  );
+  expect(inBoatShadow).toBe(false);
+
+  expect(session.errors).toEqual([]);
 });
 
 test.describe('Mosslight mobile touch UI', () => {

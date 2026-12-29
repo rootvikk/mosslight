@@ -1,5 +1,5 @@
 import type { Graphics } from 'pixi.js';
-import { PAL } from './palette.ts';
+import { PAL_INT } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
 import { SpatialGrid } from './spatial.ts';
 import { riverPoint } from './world.ts';
@@ -38,7 +38,7 @@ interface RiverFish {
   burstTimer: number;
 }
 
-const FISH_COLOR = '#3a5951';
+const FISH_COLOR = 0x3a5951;
 
 /**
  * Manages living-water details along the river:
@@ -50,6 +50,7 @@ export class WaterLife {
   private readonly river: River;
   private readonly wakes: PropWake[] = [];
   private readonly wakeGrid = new SpatialGrid<PropWake>(256);
+  private readonly wakeScratch: PropWake[] = [];
   private readonly fish: RiverFish[] = [];
 
   constructor(world: World, seed = 2026) {
@@ -266,37 +267,46 @@ export class WaterLife {
       const L = f.len;
       const W = f.width;
 
-      const toWorld = (lx: number, ly: number): [number, number] => [
-        p.x + hx * lx + sx * ly,
-        p.y + hy * lx + sy * ly,
-      ];
-
       // Soft outer halo for underwater depth
-      const [hNoseX, hNoseY] = toWorld(L * 0.52, 0);
-      const [hTailX, hTailY] = toWorld(-L * 0.62, wag * W * 1.4);
-      const [hSide1X, hSide1Y] = toWorld(L * 0.08, W * 1.35);
-      const [hSide2X, hSide2Y] = toWorld(L * 0.08, -W * 1.35);
+      const hNoseX = p.x + hx * (L * 0.52);
+      const hNoseY = p.y + hy * (L * 0.52);
+      const hTailLx = -L * 0.62;
+      const hTailLy = wag * W * 1.4;
+      const hTailX = p.x + hx * hTailLx + sx * hTailLy;
+      const hTailY = p.y + hy * hTailLx + sy * hTailLy;
+      const hSideAx = p.x + hx * (L * 0.08);
+      const hSideAy = p.y + hy * (L * 0.08);
+      const hSideDx = sx * (W * 1.35);
+      const hSideDy = sy * (W * 1.35);
       g.moveTo(hNoseX, hNoseY);
-      g.quadraticCurveTo(hSide1X, hSide1Y, hTailX, hTailY);
-      g.quadraticCurveTo(hSide2X, hSide2Y, hNoseX, hNoseY);
+      g.quadraticCurveTo(hSideAx + hSideDx, hSideAy + hSideDy, hTailX, hTailY);
+      g.quadraticCurveTo(hSideAx - hSideDx, hSideAy - hSideDy, hNoseX, hNoseY);
       g.fill({ color: FISH_COLOR, alpha: alpha * 0.42 });
 
       // Main tapered fish body
-      const [noseX, noseY] = toWorld(L * 0.48, 0);
-      const [tailBaseX, tailBaseY] = toWorld(-L * 0.42, wag * W * 0.85);
-      const [body1X, body1Y] = toWorld(L * 0.1, W);
-      const [body2X, body2Y] = toWorld(L * 0.1, -W);
+      const noseX = p.x + hx * (L * 0.48);
+      const noseY = p.y + hy * (L * 0.48);
+      const tailLx = -L * 0.42;
+      const tailLy = wag * W * 0.85;
+      const tailBaseX = p.x + hx * tailLx + sx * tailLy;
+      const tailBaseY = p.y + hy * tailLx + sy * tailLy;
+      const bodyAx = p.x + hx * (L * 0.1);
+      const bodyAy = p.y + hy * (L * 0.1);
+      const bodyDx = sx * W;
+      const bodyDy = sy * W;
       g.moveTo(noseX, noseY);
-      g.quadraticCurveTo(body1X, body1Y, tailBaseX, tailBaseY);
-      g.quadraticCurveTo(body2X, body2Y, noseX, noseY);
+      g.quadraticCurveTo(bodyAx + bodyDx, bodyAy + bodyDy, tailBaseX, tailBaseY);
+      g.quadraticCurveTo(bodyAx - bodyDx, bodyAy - bodyDy, noseX, noseY);
       g.fill({ color: FISH_COLOR, alpha });
 
       // Gentle wagging tail fin
-      const [fin1X, fin1Y] = toWorld(-L * 0.72, wag * W * 1.8 + W * 0.72);
-      const [fin2X, fin2Y] = toWorld(-L * 0.72, wag * W * 1.8 - W * 0.72);
+      const finBaseX = p.x + hx * (-L * 0.72) + sx * (wag * W * 1.8);
+      const finBaseY = p.y + hy * (-L * 0.72) + sy * (wag * W * 1.8);
+      const finDx = sx * (W * 0.72);
+      const finDy = sy * (W * 0.72);
       g.moveTo(tailBaseX, tailBaseY);
-      g.lineTo(fin1X, fin1Y);
-      g.lineTo(fin2X, fin2Y);
+      g.lineTo(finBaseX + finDx, finBaseY + finDy);
+      g.lineTo(finBaseX - finDx, finBaseY - finDy);
       g.closePath();
       g.fill({ color: FISH_COLOR, alpha: alpha * 0.85 });
     }
@@ -347,7 +357,7 @@ export class WaterLife {
         const alpha = clamp((patchWave + 0.15) * 0.24 * (0.55 + lap * 0.45), 0, 0.28);
         g.moveTo(x0, y0);
         g.quadraticCurveTo(x1, y1, x2, y2);
-        g.stroke({ color: PAL.water.light, width: 1.4, alpha, cap: 'round', join: 'round' });
+        g.stroke({ color: PAL_INT.water.light, width: 1.4, alpha, cap: 'round', join: 'round' });
 
         if (lap > 0.58) {
           const glintAlpha = alpha * 0.65 * ((lap - 0.58) / 0.42);
@@ -362,7 +372,7 @@ export class WaterLife {
           g.moveTo(gx0, gy0);
           g.quadraticCurveTo(gx1, gy1, gx2, gy2);
           g.stroke({
-            color: PAL.water.glint,
+            color: PAL_INT.water.glint,
             width: 0.9,
             alpha: glintAlpha,
             cap: 'round',
@@ -381,7 +391,7 @@ export class WaterLife {
    */
   drawWakes(g: Graphics, t: number, b: Bounds): void {
     const margin = 48;
-    const visibleWakes = this.wakeGrid.queryBounds(b, margin);
+    const visibleWakes = this.wakeGrid.queryBounds(b, margin, this.wakeScratch);
     for (const w of visibleWakes) {
       if (
         w.x < b.left - margin ||
@@ -409,7 +419,7 @@ export class WaterLife {
         g.moveTo(sx, sy);
         g.quadraticCurveTo(cx, cy, ex, ey);
         g.stroke({
-          color: PAL.water.light,
+          color: PAL_INT.water.light,
           width: 1.15,
           alpha: baseAlpha,
           cap: 'round',
@@ -437,7 +447,7 @@ export class WaterLife {
         g.moveTo(p0x, p0y);
         g.quadraticCurveTo(ctrlX, ctrlY, p1x, p1y);
         g.stroke({
-          color: PAL.water.glint,
+          color: PAL_INT.water.glint,
           width: 0.95,
           alpha: arcAlpha,
           cap: 'round',

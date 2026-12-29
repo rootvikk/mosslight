@@ -1,4 +1,4 @@
-import { PAL } from './palette.ts';
+import { PAL_INT } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
 import type { Bounds } from './types.ts';
 
@@ -61,7 +61,7 @@ interface AirborneLeaf {
   spin: number;
   size: number;
   kind: 'leaf' | 'petal' | 'dust' | 'spore' | 'splash';
-  color: string;
+  color: number;
   age: number;
   life: number;
   flutterPhase: number;
@@ -81,11 +81,11 @@ interface WindRibbon {
   alpha: number;
 }
 
-const LEAF_COLORS = [PAL.leaf.light, PAL.leaf.base, PAL.leaf.dark, PAL.grass.tuftLight] as const;
-const PETAL_COLORS = [PAL.bloom.white, PAL.bloom.pink, PAL.bloom.gold] as const;
-const DUST_COLORS = ['#f0ead2', '#dcd5b8', PAL.grass.tuftLight] as const;
-const SPORE_COLORS = ['#fff0ad', '#dff2a5', '#f5e49c'] as const;
-const SPLASH_COLORS = [PAL.water.light, PAL.water.glint, PAL.water.base] as const;
+const LEAF_COLORS = [PAL_INT.leaf.light, PAL_INT.leaf.base, PAL_INT.leaf.dark, PAL_INT.grass.tuftLight] as const;
+const PETAL_COLORS = [PAL_INT.bloom.white, PAL_INT.bloom.pink, PAL_INT.bloom.gold] as const;
+const DUST_COLORS = [0xf0ead2, 0xdcd5b8, PAL_INT.grass.tuftLight] as const;
+const SPORE_COLORS = [0xfff0ad, 0xdff2a5, 0xf5e49c] as const;
+const SPLASH_COLORS = [PAL_INT.water.light, PAL_INT.water.glint, PAL_INT.water.base] as const;
 
 export class WindSystem {
   private readonly rng = new Rng(9421);
@@ -270,7 +270,7 @@ export class WindSystem {
         if (s === 0) g.moveTo(px, py);
         else g.lineTo(px, py);
       }
-      g.stroke({ color: '#fdf8e6', width: r.width, alpha, cap: 'round' });
+      g.stroke({ color: 0xfdf8e6, width: r.width, alpha, cap: 'round' });
     }
 
     // Draw airborne leaves and petals
@@ -288,14 +288,6 @@ export class WindSystem {
       const alpha = 0.72 * fade;
       if (alpha <= 0.01) continue;
 
-      const cos = Math.cos(l.rot);
-      const sin = Math.sin(l.rot);
-      const sz = l.size;
-      const rotPt = (lx: number, ly: number): [number, number] => [
-        l.x + lx * cos - ly * sin,
-        l.y + lx * sin + ly * cos,
-      ];
-
       if (l.kind === 'dust' || l.kind === 'spore' || l.kind === 'splash') {
         const puffAlpha = (l.kind === 'spore' ? 0.65 : l.kind === 'splash' ? 0.72 : 0.45) * (1 - prog);
         if (l.kind === 'spore') {
@@ -304,30 +296,41 @@ export class WindSystem {
         }
         g.circle(l.x, l.y, l.size * (l.kind === 'dust' ? 0.8 + prog * 0.6 : 1));
         g.fill({ color: l.color, alpha: puffAlpha });
-      } else if (l.kind === 'petal') {
-        const [x0, y0] = rotPt(-sz, 0);
-        const [x1, y1] = rotPt(sz, 0);
-        const [cx1, cy1] = rotPt(0, -sz * 0.75);
-        const [cx2, cy2] = rotPt(0, sz * 0.75);
-        g.moveTo(x0, y0);
-        g.quadraticCurveTo(cx1, cy1, x1, y1);
-        g.quadraticCurveTo(cx2, cy2, x0, y0);
-        g.fill({ color: l.color, alpha });
       } else {
-        const [lx, ly] = rotPt(-sz, 0);
-        const [rx, ry] = rotPt(sz, 0);
-        const [cx1, cy1] = rotPt(0, -sz * 0.65);
-        const [cx2, cy2] = rotPt(0, sz * 0.65);
-        g.moveTo(lx, ly);
-        g.quadraticCurveTo(cx1, cy1, rx, ry);
-        g.quadraticCurveTo(cx2, cy2, lx, ly);
-        g.fill({ color: l.color, alpha });
+        const cos = Math.cos(l.rot);
+        const sin = Math.sin(l.rot);
+        const sz = l.size;
+        const dx = sz * cos;
+        const dy = sz * sin;
+        if (l.kind === 'petal') {
+          const x0 = l.x - dx;
+          const y0 = l.y - dy;
+          const x1 = l.x + dx;
+          const y1 = l.y + dy;
+          const px = sin * sz * 0.75;
+          const py = cos * sz * 0.75;
+          g.moveTo(x0, y0);
+          g.quadraticCurveTo(l.x + px, l.y - py, x1, y1);
+          g.quadraticCurveTo(l.x - px, l.y + py, x0, y0);
+          g.fill({ color: l.color, alpha });
+        } else {
+          const lx = l.x - dx;
+          const ly = l.y - dy;
+          const rx = l.x + dx;
+          const ry = l.y + dy;
+          const px = sin * sz * 0.65;
+          const py = cos * sz * 0.65;
+          g.moveTo(lx, ly);
+          g.quadraticCurveTo(l.x + px, l.y - py, rx, ry);
+          g.quadraticCurveTo(l.x - px, l.y + py, lx, ly);
+          g.fill({ color: l.color, alpha });
 
-        const [vx0, vy0] = rotPt(-sz * 0.75, 0);
-        const [vx1, vy1] = rotPt(sz * 0.75, 0);
-        g.moveTo(vx0, vy0);
-        g.lineTo(vx1, vy1);
-        g.stroke({ color: PAL.inkSoft, width: 0.6, alpha: alpha * 0.45, cap: 'round' });
+          const vx = dx * 0.75;
+          const vy = dy * 0.75;
+          g.moveTo(l.x - vx, l.y - vy);
+          g.lineTo(l.x + vx, l.y + vy);
+          g.stroke({ color: PAL_INT.inkSoft, width: 0.6, alpha: alpha * 0.45, cap: 'round' });
+        }
       }
     }
   }

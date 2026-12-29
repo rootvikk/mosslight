@@ -76,3 +76,83 @@ export const PAL = {
     gold: '#e9cf72',
   },
 } as const;
+
+export function hexInt(hex: string): number {
+  return parseInt(hex.slice(1), 16);
+}
+
+export const PAL_INT = {
+  ink: hexInt(PAL.ink),
+  inkSoft: hexInt(PAL.inkSoft),
+  paper: hexInt(PAL.paper),
+
+  grass: {
+    base: hexInt(PAL.grass.base),
+    light: hexInt(PAL.grass.light),
+    dark: hexInt(PAL.grass.dark),
+    deep: hexInt(PAL.grass.deep),
+    tuft: hexInt(PAL.grass.tuft),
+    tuftLight: hexInt(PAL.grass.tuftLight),
+  },
+
+  dirt: {
+    base: hexInt(PAL.dirt.base),
+    light: hexInt(PAL.dirt.light),
+    dark: hexInt(PAL.dirt.dark),
+    edge: hexInt(PAL.dirt.edge),
+  },
+
+  moss: {
+    base: hexInt(PAL.moss.base),
+    dark: hexInt(PAL.moss.dark),
+    humus: hexInt(PAL.moss.humus),
+  },
+
+  scrub: {
+    base: hexInt(PAL.scrub.base),
+    light: hexInt(PAL.scrub.light),
+    dark: hexInt(PAL.scrub.dark),
+    sand: hexInt(PAL.scrub.sand),
+  },
+
+  marsh: {
+    base: hexInt(PAL.marsh.base),
+    dark: hexInt(PAL.marsh.dark),
+    light: hexInt(PAL.marsh.light),
+  },
+
+  water: {
+    base: hexInt(PAL.water.base),
+    deep: hexInt(PAL.water.deep),
+    mid: hexInt(PAL.water.mid),
+    light: hexInt(PAL.water.light),
+    glint: hexInt(PAL.water.glint),
+    shade: hexInt(PAL.water.shade),
+    weed: hexInt(PAL.water.weed),
+  },
+
+  stone: {
+    light: hexInt(PAL.stone.light),
+    base: hexInt(PAL.stone.base),
+    dark: hexInt(PAL.stone.dark),
+  },
+
+  leaf: {
+    base: hexInt(PAL.leaf.base),
+    light: hexInt(PAL.leaf.light),
+    dark: hexInt(PAL.leaf.dark),
+    deep: hexInt(PAL.leaf.deep),
+  },
+
+  wood: {
+    base: hexInt(PAL.wood.base),
+    dark: hexInt(PAL.wood.dark),
+    light: hexInt(PAL.wood.light),
+  },
+
+  bloom: {
+    white: hexInt(PAL.bloom.white),
+    pink: hexInt(PAL.bloom.pink),
+    gold: hexInt(PAL.bloom.gold),
+  },
+} as const;

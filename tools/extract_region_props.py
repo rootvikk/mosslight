@@ -1,4 +1,4 @@
-"""Convert and extract the 5 new region-specific sprites into assets/*-sprite.png.
+"""Convert and extract the 4 new region-specific sprites into assets/*-sprite.png.
 
 Reads the generated JPGs (or existing assets/<name>.png), saves raw PNGs in
 assets/, removes the flat cream-white paper background via border-connected
@@ -25,7 +25,6 @@ BRAIN_DIR = Path(
 SOURCES = {
     "bridge": "bridge_1797606400867.jpg",
     "tree-type4": "tree_type4_1797606400581.jpg",
-    "log1": "log1_1797606404742.jpg",
     "stone3": "stone3_1797606401441.jpg",
     "mushroom1": "mushroom1_1797606406501.jpg",
 }
@@ -34,7 +33,6 @@ SOURCES = {
 SPECS = {
     "bridge": {"max_w": 420, "max_h": 240, "shadow": False, "pad_bottom": 4, "interior_bg": True},
     "tree-type4": {"max_w": 280, "max_h": 328, "shadow": True, "pad_bottom": 16, "interior_bg": True},
-    "log1": {"max_w": 240, "max_h": 180, "shadow": True, "pad_bottom": 14, "interior_bg": False},
     "stone3": {"max_w": 236, "max_h": 210, "shadow": True, "pad_bottom": 14, "interior_bg": False},
     "mushroom1": {"max_w": 136, "max_h": 136, "shadow": True, "pad_bottom": 10, "interior_bg": False},
 }
@@ -137,6 +135,12 @@ def extract_one(name: str) -> tuple[int, int]:
         d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=255)
         shad = shad.filter(ImageFilter.GaussianBlur(radius=6))
         shad_arr = np.array(shad, dtype=np.float32) / 255.0 * SHADOW_ALPHA
+        # Taper the bottom rows smoothly to 0 so Gaussian blur never clips at the PNG edge
+        fade_start = max(0, H - pad_bottom)
+        if H - 1 > fade_start:
+            ys = np.arange(fade_start, H, dtype=np.float32)
+            t = (ys - fade_start) / float(H - 1 - fade_start)
+            shad_arr[fade_start:H, :] *= 0.5 * (1.0 + np.cos(np.pi * t))[:, None]
         shad_rgba = np.zeros((H, W, 4), dtype=np.uint8)
         shad_rgba[..., 0] = SHADOW_COLOR[0]
         shad_rgba[..., 1] = SHADOW_COLOR[1]

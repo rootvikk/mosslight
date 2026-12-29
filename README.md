@@ -72,7 +72,7 @@ npm run preview
 | `tools/extract_bushes.py` | lifts `assets/bush{1..4}.png` into transparent 2× sprites |
 | `tools/extract_plants.py` | lifts `assets/plant{1..5}.png` into transparent 2× sprites |
 | `tools/extract_stones.py` | lifts `assets/stone{1,2}.png` into transparent 2× sprites |
-| `tools/extract_region_props.py` | extracts `bridge`, `tree-type4`, `log1`, `stone3`, and `mushroom1` into transparent 2× sprites |
+| `tools/extract_region_props.py` | extracts `bridge`, `tree-type4`, `stone3`, and `mushroom1` into transparent 2× sprites |
 | `tools/extract_character.py` | slices `assets/main-character/character-sheet.png` into aligned 140×220 (2×) frames in `assets/main-character/frames/` |
 | `tools/sprite_common.py` | shared matte / 2× upscale / ground-shadow pipeline used by the prop extractors |
 
@@ -80,13 +80,12 @@ Everything is deterministic from a seed: `buildWorld(1337)` in `src/main.ts`.
 
 ### Imported props vs. procedural props
 
-`ref-game-art.jpg` and `ref2.jpg` are reference images, not assets. Reeds, lily pads, pebbles, flowers and stumps are drawn procedurally in that style, while trees, bushes, meadow plants, stones, logs, mushrooms, the footbridge, fireflies, and character frames are loaded from PNG assets:
+`ref-game-art.jpg` and `ref2.jpg` are reference images, not assets. Reeds, lily pads, pebbles, flowers and stumps are drawn procedurally in that style, while trees, bushes, meadow plants, stones, mushrooms, the footbridge, fireflies, and character frames are loaded from PNG assets:
 
 - **Trees (`sprites.tree`, 4 × 2 mirrored):** `tree-type1`..`tree-type4`
 - **Bushes (`sprites.bush`, 4 × 2 mirrored):** `bush1`..`bush4`
 - **Plants (`sprites.plant`, 5 × 2 mirrored):** `plant1`..`plant5`
 - **Stones (`sprites.stone`, 3 × 2 mirrored):** `stone1`..`stone3`
-- **Logs (`sprites.log`, 1 × 2 mirrored):** `log1`
 - **Mushrooms (`sprites.mushroom`, 1 × 2 mirrored):** `mushroom1`
 - **Bridge (`sprites.bridge`, 1):** `bridge`
 - **Character (`assets/main-character/frames/*.png`):** 15 directional idle/walk/wave/sit frames

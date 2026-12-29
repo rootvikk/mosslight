@@ -1,8 +1,9 @@
-import { Rng, clamp, makeValueNoise, makeSimplexNoise, fbm } from './rng.ts';
-import { closedPath } from './brush.ts';
-import { PAL } from './palette.ts';
+import { Rng, clamp, lerp, makeValueNoise, makeSimplexNoise, fbm } from './rng.ts';
+import { closedPath, smoothstep } from './brush.ts';
+import { PAL_INT } from './palette.ts';
 import { SpatialGrid } from './spatial.ts';
 import type {
+  BiomeWeights,
   DirtPath,
   Flotsam,
   Prop,
@@ -48,6 +49,50 @@ export function regionAt(x: number, y: number): RegionKind {
     return 'woods';
   }
   return 'meadow';
+}
+
+export function biomeWeightsAt(x: number, y: number): BiomeWeights {
+  const moisture = fbm(biomeMoistureNoise, x * 0.00042 + 4.1, y * 0.00042 + 1.7, 3, 2.0, 0.5);
+  const heat = fbm(biomeHeatNoise, x * 0.00038 + 9.3, y * 0.00038 + 6.4, 3, 2.0, 0.5);
+
+  const hiMoist = smoothstep(0.51, 0.65, moisture);
+  const warmSplit = smoothstep(0.43, 0.57, heat);
+  let marsh = hiMoist * warmSplit;
+  const woodsHighMoist = hiMoist * (1 - warmSplit);
+  const woodsCool = smoothstep(0.5, 0.36, heat) * smoothstep(0.4, 0.54, moisture);
+  let woods = Math.max(woodsHighMoist, woodsCool);
+  let scrubland = smoothstep(0.48, 0.34, moisture) * smoothstep(0.41, 0.55, heat);
+
+  const sumNonMeadow = marsh + woods + scrubland;
+  let meadow: number;
+  if (sumNonMeadow > 1) {
+    const inv = 1 / sumNonMeadow;
+    marsh *= inv;
+    woods *= inv;
+    scrubland *= inv;
+    meadow = 0;
+  } else {
+    meadow = 1 - sumNonMeadow;
+  }
+
+  // Smoothly blend Lily Pond basin toward marsh and central spawn toward meadow
+  const pondForce = 1 - smoothstep(720, 1140, Math.hypot(x - 4250, y - 4050));
+  if (pondForce > 0) {
+    meadow = lerp(meadow, 0, pondForce);
+    woods = lerp(woods, 0, pondForce);
+    marsh = lerp(marsh, 1, pondForce);
+    scrubland = lerp(scrubland, 0, pondForce);
+  }
+
+  const spawnForce = 1 - smoothstep(560, 960, Math.hypot(x - WORLD_W * 0.5, y - WORLD_H * 0.5));
+  if (spawnForce > 0) {
+    meadow = lerp(meadow, 1, spawnForce);
+    woods = lerp(woods, 0, spawnForce);
+    marsh = lerp(marsh, 0, spawnForce);
+    scrubland = lerp(scrubland, 0, spawnForce);
+  }
+
+  return { meadow, woods, marsh, scrubland };
 }
 
 // Catmull-Rom through control points, densely sampled.
@@ -394,7 +439,6 @@ function scatterProps(
     tree: 46,
     bush: 34,
     stone: 32,
-    log: 34,
     stump: 24,
     plant: 18,
     mushroom: 14,
@@ -428,7 +472,7 @@ function scatterProps(
         if (dx * dx + (dy * 1.25) * (dy * 1.25) < minR * minR) return false;
         continue;
       }
-      if ((type === 'plant' || type === 'mushroom') && (p.type === 'tree' || p.type === 'log')) {
+      if ((type === 'plant' || type === 'mushroom') && p.type === 'tree') {
         const inFront = dy >= 12 && dy <= 44;
         const minR = inFront ? Math.max(32, sumR * 0.62) : sumR * 0.92;
         if (dx * dx + (dy * 1.3) * (dy * 1.3) < minR * minR) return false;
@@ -448,7 +492,6 @@ function scatterProps(
     hasBushes: boolean;
     hasPlants: boolean;
     hasMushrooms: boolean;
-    hasLogs: boolean;
   }
 
   const pickGroveTheme = (reg: RegionKind): GroveTheme => {
@@ -462,7 +505,6 @@ function scatterProps(
             hasBushes: rng.chance(0.45),
             hasPlants: true,
             hasMushrooms: false,
-            hasLogs: false,
           }
         : {
             // Oak + Flowering Bush cluster
@@ -472,7 +514,6 @@ function scatterProps(
             hasBushes: true,
             hasPlants: rng.chance(0.35),
             hasMushrooms: false,
-            hasLogs: false,
           };
     }
     if (reg === 'marsh') {
@@ -485,30 +526,27 @@ function scatterProps(
             hasBushes: rng.chance(0.5),
             hasPlants: true,
             hasMushrooms: false,
-            hasLogs: false,
           }
         : {
-            // Willow + Mushroom & Log cluster
+            // Willow + Mushroom cluster
             treeTypes: [2],
             bushTypes: [3],
             plantTypes: [1],
             hasBushes: false,
             hasPlants: rng.chance(0.35),
             hasMushrooms: true,
-            hasLogs: true,
           };
     }
     if (reg === 'woods') {
       return rng.chance(0.5)
         ? {
-            // Deep Oak + Mushroom & Log cluster
+            // Deep Oak + Mushroom cluster
             treeTypes: [1, 2],
             bushTypes: [0, 3],
             plantTypes: [2],
             hasBushes: rng.chance(0.4),
             hasPlants: false,
             hasMushrooms: true,
-            hasLogs: true,
           }
         : {
             // Tall Woods + Fern & Bush cluster
@@ -518,7 +556,6 @@ function scatterProps(
             hasBushes: true,
             hasPlants: true,
             hasMushrooms: false,
-            hasLogs: false,
           };
     }
     // Scrubland
@@ -529,7 +566,6 @@ function scatterProps(
       hasBushes: true,
       hasPlants: true,
       hasMushrooms: false,
-      hasLogs: false,
     };
   };
 
@@ -673,17 +709,8 @@ function scatterProps(
     }
   }
 
-  // --- 5. Logs & Mushrooms (only in mushroom/log-themed groves) -------------
+  // --- 5. Mushrooms (only in mushroom-themed groves) -----------------------
   for (const t of treeAnchors) {
-    if (t.theme.hasLogs && rng.chance(0.22)) {
-      const ang = rng.range(0, Math.PI * 2);
-      const dist = rng.range(68, 115);
-      const lx = t.x + Math.cos(ang) * dist;
-      const ly = t.y + Math.sin(ang) * dist * 0.8;
-      if (dryLand(lx, ly, 45) && !onPath(lx, ly, 26)) {
-        place('log', lx, ly, rng.range(0.76, 1.02), t.reg);
-      }
-    }
     if (t.theme.hasMushrooms && rng.chance(0.58)) {
       const count = rng.int(1, 2);
       for (let k = 0; k < count; k++) {
@@ -829,7 +856,18 @@ export function buildWorld(seed = 1337): World {
       solidGrid.insert(p.x, p.y, p);
     }
   }
-  return { W: WORLD_W, H: WORLD_H, river, mask, props, start, solidGrid, paths, regionAt };
+  return {
+    W: WORLD_W,
+    H: WORLD_H,
+    river,
+    mask,
+    props,
+    start,
+    solidGrid,
+    paths,
+    regionAt,
+    biomeWeightsAt,
+  };
 }
 
 // Interpolated point across the river ribbon at a (possibly fractional) index
@@ -935,12 +973,12 @@ export function sampleFlotsam(world: World, rng: Rng, count = 64): Flotsam[] {
   const out: Flotsam[] = [];
   const n = world.river.left.length;
   const colors = [
-    PAL.leaf.base,
-    PAL.leaf.light,
-    PAL.leaf.dark,
-    PAL.bloom.pink,
-    PAL.bloom.white,
-    PAL.bloom.gold,
+    PAL_INT.leaf.base,
+    PAL_INT.leaf.light,
+    PAL_INT.leaf.dark,
+    PAL_INT.bloom.pink,
+    PAL_INT.bloom.white,
+    PAL_INT.bloom.gold,
   ] as const;
   let guard = 0;
   while (out.length < count && guard++ < count * 40) {
@@ -972,7 +1010,6 @@ const SOLID_RADIUS: Partial<Record<PropType, number>> = {
   tree: 16,
   stone: 22,
   stump: 15,
-  log: 20,
 };
 
 export function isWalkable(world: World, x: number, y: number): boolean {
@@ -999,6 +1036,13 @@ export function isWalkable(world: World, x: number, y: number): boolean {
     const dx = x - p.x;
     const dy = (y - p.y) * 1.4; // slightly elliptical footprint for 3/4 top-down
     if (dx * dx + dy * dy < rad * rad) return false;
+  }
+  if (world.lanterns) {
+    for (const l of world.lanterns) {
+      const dx = x - l.x;
+      const dy = (y - l.y) * 1.4;
+      if (dx * dx + dy * dy < 14 * 14) return false;
+    }
   }
   return true;
 }

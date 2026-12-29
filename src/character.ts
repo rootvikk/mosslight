@@ -1,6 +1,5 @@
 /// <reference types="vite/client" />
 import { Assets, Graphics, Sprite, Texture } from 'pixi.js';
-import { PAL } from './palette.ts';
 import { sampleGust } from './wind.ts';
 import { isWalkable } from './world.ts';
 import type { Input } from './input.ts';
@@ -36,6 +35,7 @@ const FRAME_NAMES = [
 ] as const;
 
 type FrameName = (typeof FRAME_NAMES)[number];
+
 export type CharacterFrames = Record<FrameName, Texture>;
 
 const AVATAR_FRAME_URLS = import.meta.glob<string>(
@@ -106,17 +106,15 @@ export class Character {
   private prevWaveKey = false;
   private prevSitKey = false;
   private prevHopKey = false;
+  private lastTime = 0;
 
   constructor(frames: CharacterFrames, startX: number, startY: number) {
     this.frames = frames;
     this.x = startX;
     this.y = startY;
 
-    this.shadow = new Graphics();
-    this.shadow.ellipse(0, 0, 14, 4.6);
-    this.shadow.fill({ color: PAL.ink, alpha: 1 });
-    this.shadow.visible = false;
-    this.shadow.position.set(startX, startY - 2);
+    this.shadow = new Graphics().ellipse(0, 0, 14, 5).fill({ color: 0x555555, alpha: 0.35 });
+    this.shadow.position.set(startX, startY - 6);
     this.shadow.zIndex = startY - 0.5;
 
     this.sprite = new Sprite(frames['idle-front-3q']);
@@ -124,12 +122,14 @@ export class Character {
     this.sprite.scale.set(BASE_SCALE, BASE_SCALE);
     this.sprite.position.set(startX, startY);
     this.sprite.zIndex = startY;
+
+    this.applyPose(0);
   }
 
   /** Swaps the character's directional sprite frames (e.g. when changing avatar). */
   setFrames(frames: CharacterFrames): void {
     this.frames = frames;
-    this.sprite.texture = this.idleTexture();
+    this.applyPose(this.lastTime);
   }
 
   triggerWave(audio?: CharacterAudioHooks): void {
@@ -322,25 +322,26 @@ export class Character {
     }
   }
 
-  private idleTexture(): Texture {
+  private idleFrameName(): FrameName {
     switch (this.facing) {
       case 'up':
-        return this.frames['idle-back'];
+        return 'idle-back';
       case 'up-side':
-        return this.frames['idle-back-3q'];
+        return 'idle-back-3q';
       case 'down':
-        return this.frames['idle-front'];
+        return 'idle-front';
       case 'down-side':
       case 'side':
-        return this.frames['idle-front-3q'];
+        return 'idle-front-3q';
     }
   }
 
   private applyPose(t: number): void {
+    this.lastTime = t;
     const dir = this.flipX ? -1 : 1;
     const gust = sampleGust(this.x, this.y, t);
 
-    let tex: Texture = this.idleTexture();
+    let frameName: FrameName = this.idleFrameName();
     let sx = BASE_SCALE;
     let sy = BASE_SCALE;
     let liftY = 0;
@@ -352,9 +353,9 @@ export class Character {
 
       if (this.facing === 'side' || this.facing === 'down-side' || this.facing === 'up-side') {
         const isUpSide = this.facing === 'up-side';
-        if (step === 0) tex = this.frames[isUpSide ? 'walk-back-3q-1' : 'walk-side-1'];
-        else if (step === 2) tex = this.frames[isUpSide ? 'walk-back-3q-2' : 'walk-side-2'];
-        else tex = this.frames[isUpSide ? 'idle-back-3q' : 'idle-front-3q'];
+        if (step === 0) frameName = isUpSide ? 'walk-back-3q-1' : 'walk-side-1';
+        else if (step === 2) frameName = isUpSide ? 'walk-back-3q-2' : 'walk-side-2';
+        else frameName = isUpSide ? 'idle-back-3q' : 'idle-front-3q';
 
         liftY = bounce * 2.4;
         rot += dir * 0.025;
@@ -363,9 +364,9 @@ export class Character {
       } else {
         // Vertical walk alternates left/right foot-lift frames with a subtle waddle & step hop
         const isUp = this.facing === 'up';
-        if (step === 0) tex = this.frames[isUp ? 'walk-back-1' : 'walk-front-1'];
-        else if (step === 2) tex = this.frames[isUp ? 'walk-back-2' : 'walk-front-2'];
-        else tex = this.idleTexture();
+        if (step === 0) frameName = isUp ? 'walk-back-1' : 'walk-front-1';
+        else if (step === 2) frameName = isUp ? 'walk-back-2' : 'walk-front-2';
+        else frameName = this.idleFrameName();
 
         const waddle = Math.sin(this.walkPhase * Math.PI * 0.5);
         liftY = bounce * 2.2;
@@ -373,13 +374,13 @@ export class Character {
         sy = BASE_SCALE * (1 + (bounce - 0.5) * 0.03);
       }
     } else if (this.state === 'wave') {
-      tex = this.frames.wave;
+      frameName = 'wave';
       const elapsed = WAVE_DURATION - this.waveTimer;
       const hop = Math.abs(Math.sin(elapsed * 7.5)) * 2.2;
       liftY = hop;
       sy = BASE_SCALE * (1 + Math.sin(elapsed * 7.5) * 0.02);
     } else if (this.state === 'sit') {
-      tex = this.frames.sit;
+      frameName = 'sit';
       const breath = Math.sin(t * 1.8);
       sy = BASE_SCALE * (1 + breath * 0.014);
       sx = BASE_SCALE * (1 - breath * 0.008);
@@ -410,16 +411,11 @@ export class Character {
       liftY += Math.max(0, Math.sin(this.boopBounce * Math.PI) * 3.5);
     }
 
-    if (this.shadow.visible !== this.hopZ > 0.5) {
-      this.shadow.visible = this.hopZ > 0.5;
-    }
-    if (this.shadow.visible) {
-      const hopFrac = Math.min(1, this.hopZ / HOP_HEIGHT);
-      this.shadow.position.set(this.x, this.y - 2);
-      this.shadow.scale.set(1 - 0.28 * hopFrac, 1 - 0.22 * hopFrac);
-      this.shadow.alpha = 0.24 * hopFrac;
-      this.shadow.zIndex = this.y - 0.5;
-    }
+    const tex = this.frames[frameName];
+
+    this.shadow.visible = true;
+    this.shadow.position.set(this.x, this.y - 6);
+    this.shadow.zIndex = this.y - 0.5;
 
     if (this.sprite.texture !== tex) {
       this.sprite.texture = tex;

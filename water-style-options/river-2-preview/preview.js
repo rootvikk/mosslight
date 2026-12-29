@@ -50,7 +50,6 @@
     plant3: 'plant3-sprite.png',
     plant4: 'plant4-sprite.png',
     plant5: 'plant5-sprite.png',
-    log1: 'log1-sprite.png',
     mushroom1: 'mushroom1-sprite.png',
   };
 
@@ -1298,7 +1297,6 @@
     addSprite('plant3', 392, 480, 0.86, true);
     addSprite('stone1', 512, 528, 0.84, false);
     addSprite('plant1', 488, 694, 0.82, false);
-    addSprite('log1', 362, 646, 0.95, false);
     addSprite('mushroom1', 268, 628, 0.82, false);
     addSprite('stone2', 322, 512, 0.8, false);
     addSprite('plant4', 332, 792, 0.78, true);

@@ -1,4 +1,4 @@
-import { Assets, Texture } from 'pixi.js';
+import { Assets, Rectangle, Texture } from 'pixi.js';
 import { PAL } from './palette.ts';
 import { Rng } from './rng.ts';
 import { TAU, closedPath, blade, tuft } from './brush.ts';
@@ -8,17 +8,25 @@ import type { PropType, SpriteAtlas, SpriteFrame } from './types.ts';
 // Origin is bottom-centre (anchor 0.5, 1), so props depth-sort by base y.
 
 const SS = 2;
+const ATLAS_PAD = 4;
+const ATLAS_WIDTH = 1024;
 
-function makeSprite(
+function renderSpriteToContext(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
   w: number,
   h: number,
+  pw: number,
+  ph: number,
   draw: (ctx: CanvasRenderingContext2D) => void,
   tint: string | null
-): SpriteFrame {
-  const c = document.createElement('canvas');
-  c.width = Math.ceil(w * SS);
-  c.height = Math.ceil(h * SS);
-  const ctx = c.getContext('2d')!;
+): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(ox, oy, pw, ph);
+  ctx.clip();
+  ctx.translate(ox, oy);
   ctx.scale(SS, SS);
   ctx.translate(w / 2, h - 2);
   draw(ctx);
@@ -27,10 +35,47 @@ function makeSprite(
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-atop';
     ctx.fillStyle = tint;
-    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.fillRect(ox, oy, pw, ph);
     ctx.globalCompositeOperation = 'source-over';
   }
+  ctx.restore();
+}
+
+function makeStandaloneSprite(
+  w: number,
+  h: number,
+  draw: (ctx: CanvasRenderingContext2D) => void,
+  tint: string | null
+): SpriteFrame {
+  const pw = Math.ceil(w * SS);
+  const ph = Math.ceil(h * SS);
+  const c = document.createElement('canvas');
+  c.width = pw;
+  c.height = ph;
+  const ctx = c.getContext('2d')!;
+  renderSpriteToContext(ctx, 0, 0, w, h, pw, ph, draw, tint);
   return { texture: Texture.from(c), w, h, flip: false };
+}
+
+function hasOpaquePerimeter(
+  ctx: CanvasRenderingContext2D,
+  ox: number,
+  oy: number,
+  pw: number,
+  ph: number
+): boolean {
+  const data = ctx.getImageData(ox, oy, pw, ph).data;
+  for (let x = 0; x < pw; x++) {
+    if (data[x * 4 + 3] !== 0 || data[((ph - 1) * pw + x) * 4 + 3] !== 0) {
+      return true;
+    }
+  }
+  for (let y = 1; y < ph - 1; y++) {
+    if (data[y * pw * 4 + 3] !== 0 || data[(y * pw + pw - 1) * 4 + 3] !== 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const TINTS: readonly (string | null)[] = [
@@ -71,52 +116,48 @@ const spriteUrl = (stem: string): string =>
   new URL(`../assets/${stem}-sprite.png`, import.meta.url).href;
 
 const IMPORTED_SPRITES: Record<
-  'tree' | 'bush' | 'plant' | 'stone' | 'log' | 'mushroom' | 'stump',
+  'tree' | 'bush' | 'plant' | 'stone' | 'mushroom' | 'stump',
   ImportedSpec[]
 > = {
   tree: [
-    { src: spriteUrl('tree-type1'), w: 124, h: 152, flip: false },
-    { src: spriteUrl('tree-type2'), w: 114, h: 138, flip: false },
-    { src: spriteUrl('tree-type3'), w: 138, h: 156, flip: false },
-    { src: spriteUrl('tree-type4'), w: 152, h: 167, flip: false },
-    { src: spriteUrl('tree-type1'), w: 124, h: 152, flip: true },
-    { src: spriteUrl('tree-type2'), w: 114, h: 138, flip: true },
-    { src: spriteUrl('tree-type3'), w: 138, h: 156, flip: true },
-    { src: spriteUrl('tree-type4'), w: 152, h: 167, flip: true },
+    { src: spriteUrl('tree-type1'), w: 130, h: 156, flip: false },
+    { src: spriteUrl('tree-type2'), w: 126, h: 143, flip: false },
+    { src: spriteUrl('tree-type3'), w: 143, h: 168, flip: false },
+    { src: spriteUrl('tree-type4'), w: 154, h: 167, flip: false },
+    { src: spriteUrl('tree-type1'), w: 130, h: 156, flip: true },
+    { src: spriteUrl('tree-type2'), w: 126, h: 143, flip: true },
+    { src: spriteUrl('tree-type3'), w: 143, h: 168, flip: true },
+    { src: spriteUrl('tree-type4'), w: 154, h: 167, flip: true },
   ],
   bush: [
-    { src: spriteUrl('bush1'), w: 178, h: 138, flip: false },
-    { src: spriteUrl('bush2'), w: 136, h: 99, flip: false },
-    { src: spriteUrl('bush3'), w: 196, h: 135, flip: false },
-    { src: spriteUrl('bush4'), w: 184, h: 138, flip: false },
-    { src: spriteUrl('bush1'), w: 178, h: 138, flip: true },
-    { src: spriteUrl('bush2'), w: 136, h: 99, flip: true },
-    { src: spriteUrl('bush3'), w: 196, h: 135, flip: true },
-    { src: spriteUrl('bush4'), w: 184, h: 138, flip: true },
+    { src: spriteUrl('bush1'), w: 178, h: 139, flip: false },
+    { src: spriteUrl('bush2'), w: 136, h: 89, flip: false },
+    { src: spriteUrl('bush3'), w: 193, h: 136, flip: false },
+    { src: spriteUrl('bush4'), w: 169, h: 139, flip: false },
+    { src: spriteUrl('bush1'), w: 178, h: 139, flip: true },
+    { src: spriteUrl('bush2'), w: 136, h: 89, flip: true },
+    { src: spriteUrl('bush3'), w: 193, h: 136, flip: true },
+    { src: spriteUrl('bush4'), w: 169, h: 139, flip: true },
   ],
   plant: [
-    { src: spriteUrl('plant1'), w: 88, h: 93, flip: false },
-    { src: spriteUrl('plant2'), w: 106, h: 142, flip: false },
-    { src: spriteUrl('plant3'), w: 98, h: 101, flip: false },
-    { src: spriteUrl('plant4'), w: 100, h: 101, flip: false },
-    { src: spriteUrl('plant5'), w: 92, h: 76, flip: false },
-    { src: spriteUrl('plant1'), w: 88, h: 93, flip: true },
-    { src: spriteUrl('plant2'), w: 106, h: 142, flip: true },
-    { src: spriteUrl('plant3'), w: 98, h: 101, flip: true },
-    { src: spriteUrl('plant4'), w: 100, h: 101, flip: true },
-    { src: spriteUrl('plant5'), w: 92, h: 76, flip: true },
+    { src: spriteUrl('plant1'), w: 85, h: 98, flip: false },
+    { src: spriteUrl('plant2'), w: 113, h: 129, flip: false },
+    { src: spriteUrl('plant3'), w: 108, h: 86, flip: false },
+    { src: spriteUrl('plant4'), w: 90, h: 97, flip: false },
+    { src: spriteUrl('plant5'), w: 85, h: 82, flip: false },
+    { src: spriteUrl('plant1'), w: 85, h: 98, flip: true },
+    { src: spriteUrl('plant2'), w: 113, h: 129, flip: true },
+    { src: spriteUrl('plant3'), w: 108, h: 86, flip: true },
+    { src: spriteUrl('plant4'), w: 90, h: 97, flip: true },
+    { src: spriteUrl('plant5'), w: 85, h: 82, flip: true },
   ],
   stone: [
-    { src: spriteUrl('stone1'), w: 94, h: 83, flip: false },
-    { src: spriteUrl('stone2'), w: 74, h: 61, flip: false },
+    { src: spriteUrl('stone1'), w: 104, h: 77, flip: false },
+    { src: spriteUrl('stone2'), w: 86, h: 61, flip: false },
     { src: spriteUrl('stone3'), w: 130, h: 113, flip: false },
-    { src: spriteUrl('stone1'), w: 94, h: 83, flip: true },
-    { src: spriteUrl('stone2'), w: 74, h: 61, flip: true },
+    { src: spriteUrl('stone1'), w: 104, h: 77, flip: true },
+    { src: spriteUrl('stone2'), w: 86, h: 61, flip: true },
     { src: spriteUrl('stone3'), w: 130, h: 113, flip: true },
-  ],
-  log: [
-    { src: spriteUrl('log1'), w: 132, h: 101, flip: false },
-    { src: spriteUrl('log1'), w: 132, h: 101, flip: true },
   ],
   mushroom: [
     { src: spriteUrl('mushroom1'), w: 80, h: 69, flip: false },
@@ -160,6 +201,11 @@ export async function loadBoatSprites(): Promise<BoatSprites> {
   };
 }
 
+export async function loadLanternSprite(): Promise<SpriteFrame> {
+  const texture = await Assets.load<Texture>(spriteUrl('lantern'));
+  return { texture, w: 79, h: 111, flip: false };
+}
+
 /* ---------------------------------------------------------------- pebbles */
 
 function drawPebble(ctx: CanvasRenderingContext2D, rng: Rng): void {
@@ -174,7 +220,7 @@ function drawPebble(ctx: CanvasRenderingContext2D, rng: Rng): void {
   const p = closedPath(pts);
   ctx.fillStyle = PAL.stone.base;
   ctx.fill(p);
-  stroke(ctx, p, PAL.ink, 2.2);
+  stroke(ctx, p, '#787062', 1.35, 0.85);
 }
 
 /* ------------------------------------------------------------------ water */
@@ -194,7 +240,7 @@ function drawReed(ctx: CanvasRenderingContext2D, rng: Rng): void {
     head.ellipse(0, 0, 3.6, 10, 0, 0, TAU);
     ctx.fillStyle = '#8d6a4c';
     ctx.fill(head);
-    stroke(ctx, head, PAL.ink, 1.6);
+    stroke(ctx, head, '#5d422c', 1.05, 0.85);
     ctx.restore();
   }
 
@@ -261,8 +307,8 @@ function drawLily(ctx: CanvasRenderingContext2D, rng: Rng): void {
   ctx.stroke();
   ctx.restore();
 
-  // Chunky, soft dark-olive outline matching Mosslight foliage
-  stroke(ctx, pad, PAL.leaf.deep, 1.8, 0.82);
+  // Soft dark-olive outline matching Mosslight foliage
+  stroke(ctx, pad, PAL.leaf.deep, 1.3, 0.78);
 
   // Delicate radiating veins
   ctx.save();
@@ -303,6 +349,7 @@ function drawLily(ctx: CanvasRenderingContext2D, rng: Rng): void {
     ctx.fill();
     ctx.globalAlpha = 1;
 
+    const petalOutline = bloomColor === PAL.bloom.pink ? '#b57b88' : '#b8b09c';
     for (const [ox, oy, rot, s] of [
       [-2.1, -0.6, -0.35, 0.85],
       [2.1, -0.6, 0.35, 0.85],
@@ -312,7 +359,7 @@ function drawLily(ctx: CanvasRenderingContext2D, rng: Rng): void {
       petal.ellipse(ox, oy, 2.4 * s, 3.2 * s, rot, 0, TAU);
       ctx.fillStyle = bloomColor;
       ctx.fill(petal);
-      stroke(ctx, petal, PAL.inkSoft, 1.0, 0.75);
+      stroke(ctx, petal, petalOutline, 0.75, 0.75);
     }
     ctx.restore();
   }
@@ -337,9 +384,9 @@ function drawFlowerHead(
     ctx.ellipse(x + Math.cos(a) * r * 0.62, y + Math.sin(a) * r * 0.62, r * 0.46, r * 0.34, a, 0, TAU);
     ctx.fillStyle = color;
     ctx.fill();
-    ctx.globalAlpha = 0.5;
-    ctx.strokeStyle = PAL.inkSoft;
-    ctx.lineWidth = 0.9;
+    ctx.globalAlpha = 0.48;
+    ctx.strokeStyle = color === PAL.bloom.pink ? '#b57b88' : '#b8b09c';
+    ctx.lineWidth = 0.7;
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
@@ -389,22 +436,108 @@ export const SWAY: Record<PropType, number> = {
   lily: 0.02,
   flower: 0.06,
   stump: 0,
-  log: 0,
   mushroom: 0.015,
 };
 
 export async function buildSprites(): Promise<SpriteAtlas> {
   const out = {} as SpriteAtlas;
   let seed = 7717;
+
+  interface PlannedProcedural {
+    type: keyof typeof SPECS;
+    spec: ProceduralSpec;
+    variantSeed: number;
+    tint: string | null;
+    pw: number;
+    ph: number;
+    ox: number;
+    oy: number;
+    standalone: SpriteFrame | null;
+  }
+
+  const planned: PlannedProcedural[] = [];
+  let cursorX = ATLAS_PAD;
+  let cursorY = ATLAS_PAD;
+  let rowH = 0;
+
   for (const [type, spec] of Object.entries(SPECS) as [keyof typeof SPECS, ProceduralSpec][]) {
     out[type] = [];
     for (let i = 0; i < VARIANTS; i++) {
-      const rng = new Rng(seed++);
-      out[type].push(
-        makeSprite(spec.w, spec.h, (ctx) => spec.draw(ctx, rng), TINTS[i % TINTS.length])
-      );
+      const pw = Math.ceil(spec.w * SS);
+      const ph = Math.ceil(spec.h * SS);
+      if (cursorX + pw + ATLAS_PAD > ATLAS_WIDTH) {
+        cursorX = ATLAS_PAD;
+        cursorY += rowH + ATLAS_PAD;
+        rowH = 0;
+      }
+      planned.push({
+        type,
+        spec,
+        variantSeed: seed++,
+        tint: TINTS[i % TINTS.length],
+        pw,
+        ph,
+        ox: cursorX,
+        oy: cursorY,
+        standalone: null,
+      });
+      cursorX += pw + ATLAS_PAD;
+      if (ph > rowH) rowH = ph;
     }
   }
+
+  const atlasHeight = cursorY + rowH + ATLAS_PAD;
+  const atlasCanvas = document.createElement('canvas');
+  atlasCanvas.width = ATLAS_WIDTH;
+  atlasCanvas.height = atlasHeight;
+  const ctx = atlasCanvas.getContext('2d')!;
+  let atlasCount = 0;
+
+  for (const entry of planned) {
+    const { spec, variantSeed, tint, pw, ph, ox, oy } = entry;
+    renderSpriteToContext(
+      ctx,
+      ox,
+      oy,
+      spec.w,
+      spec.h,
+      pw,
+      ph,
+      (c) => spec.draw(c, new Rng(variantSeed)),
+      tint
+    );
+    // Only keep sprites with completely transparent 1px perimeters in the shared atlas
+    // so linear sampling near edges behaves identically to standalone clamp-to-edge textures.
+    if (hasOpaquePerimeter(ctx, ox, oy, pw, ph)) {
+      ctx.clearRect(ox, oy, pw, ph);
+      entry.standalone = makeStandaloneSprite(
+        spec.w,
+        spec.h,
+        (c) => spec.draw(c, new Rng(variantSeed)),
+        tint
+      );
+    } else {
+      atlasCount++;
+    }
+  }
+
+  const atlasSource = atlasCount > 0 ? Texture.from(atlasCanvas).source : null;
+  for (const entry of planned) {
+    if (entry.standalone) {
+      out[entry.type].push(entry.standalone);
+    } else {
+      out[entry.type].push({
+        texture: new Texture({
+          source: atlasSource!,
+          frame: new Rectangle(entry.ox, entry.oy, entry.pw, entry.ph),
+        }),
+        w: entry.spec.w,
+        h: entry.spec.h,
+        flip: false,
+      });
+    }
+  }
+
   for (const [type, specs] of Object.entries(IMPORTED_SPRITES) as [
     keyof typeof IMPORTED_SPRITES,
     ImportedSpec[],

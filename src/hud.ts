@@ -1,3 +1,4 @@
+import type { FireflyMinigameSnapshot, LanternPromptState } from './fireflyMinigame.ts';
 import type { TimeLighting, TimePhase } from './timecycle.ts';
 
 export interface TimeCapsuleHudOptions {
@@ -462,5 +463,203 @@ export class BoatPromptButton {
       this.labelEl.textContent = 'Exit Boat';
       this.button.setAttribute('aria-label', 'Exit Boat (E)');
     }
+  }
+}
+
+export interface LanternPromptOptions {
+  parent?: HTMLElement;
+  onTrigger: () => void;
+}
+
+/**
+ * Floating action pill near the meadow lantern for starting the firefly
+ * catching round or releasing caught fireflies back into the meadow.
+ */
+export class LanternPromptButton {
+  private readonly button: HTMLButtonElement;
+  private readonly keyEl: HTMLSpanElement;
+  private readonly labelEl: HTMLSpanElement;
+  private mode: LanternPromptState = 'hidden';
+  private lastCaughtCount = -1;
+  private currentPhase: TimePhase = 'morning';
+
+  constructor(options: LanternPromptOptions) {
+    const parent = options.parent ?? document.body;
+    this.button = document.createElement('button');
+    this.button.type = 'button';
+    this.button.className = 'lantern-prompt-btn is-hidden';
+    this.button.dataset.phase = this.currentPhase;
+    this.button.setAttribute('aria-hidden', 'true');
+    this.button.tabIndex = -1;
+
+    this.keyEl = document.createElement('span');
+    this.keyEl.className = 'lantern-prompt-btn__key';
+    this.keyEl.textContent = 'E';
+
+    this.labelEl = document.createElement('span');
+    this.labelEl.className = 'lantern-prompt-btn__label';
+    this.labelEl.textContent = 'Catch Fireflies';
+
+    this.button.append(this.keyEl, this.labelEl);
+    this.button.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+    this.button.addEventListener('click', (e) => {
+      e.stopPropagation();
+      options.onTrigger();
+    });
+    parent.appendChild(this.button);
+  }
+
+  setPhase(phase: TimePhase): void {
+    if (this.currentPhase === phase) return;
+    this.currentPhase = phase;
+    this.button.dataset.phase = phase;
+  }
+
+  setState(state: LanternPromptState, caughtCount: number, bestScore: number): void {
+    if (this.mode === state && this.lastCaughtCount === caughtCount && state !== 'day_hint') return;
+    this.mode = state;
+    this.lastCaughtCount = caughtCount;
+
+    const visible = state !== 'hidden';
+    this.button.classList.toggle('is-hidden', !visible);
+    this.button.classList.toggle('is-hint', state === 'day_hint');
+    this.button.setAttribute('aria-hidden', String(!visible));
+    this.button.tabIndex = visible && state !== 'day_hint' ? 0 : -1;
+
+    if (state === 'start') {
+      this.keyEl.hidden = false;
+      this.keyEl.textContent = 'E';
+      this.labelEl.textContent = bestScore > 0 ? `Catch Fireflies · Best ${bestScore}` : 'Catch Fireflies (60s)';
+      this.button.setAttribute('aria-label', 'Start Firefly Catching Minigame (E)');
+    } else if (state === 'release') {
+      this.keyEl.hidden = false;
+      this.keyEl.textContent = 'E';
+      this.labelEl.textContent = `Release Fireflies (${caughtCount})`;
+      this.button.setAttribute('aria-label', `Release ${caughtCount} caught fireflies (E)`);
+    } else if (state === 'day_hint') {
+      this.keyEl.hidden = true;
+      this.labelEl.textContent =
+        bestScore > 0 ? `Lantern · Dusk/Night (Best ${bestScore})` : 'Lantern · Come back at Dusk';
+      this.button.setAttribute('aria-label', 'Firefly Lantern available at Dusk and Night');
+    }
+  }
+}
+
+/**
+ * Firefly minigame HUD: top-left stack (Best, Scoresheet, Score) and
+ * top-center countdown timer pill below the time-of-day capsule.
+ */
+export class FireflyHud {
+  private readonly root: HTMLDivElement;
+  private readonly stackEl: HTMLDivElement;
+  private readonly bestEl: HTMLDivElement;
+  private readonly scoresheetEl: HTMLDivElement;
+  private readonly goldCountEl: HTMLSpanElement;
+  private readonly amberCountEl: HTMLSpanElement;
+  private readonly blueCountEl: HTMLSpanElement;
+  private readonly scoreEl: HTMLDivElement;
+  private readonly statusEl: HTMLDivElement;
+  private readonly timerEl: HTMLDivElement;
+  private currentPhase: TimePhase = 'morning';
+  private visible = false;
+
+  constructor(parent: HTMLElement = document.body) {
+    this.root = document.createElement('div');
+    this.root.className = 'firefly-hud is-hidden';
+    this.root.dataset.phase = this.currentPhase;
+    this.root.setAttribute('aria-live', 'polite');
+
+    this.stackEl = document.createElement('div');
+    this.stackEl.className = 'firefly-hud__stack';
+
+    this.bestEl = document.createElement('div');
+    this.bestEl.className = 'firefly-hud__card firefly-hud__best';
+    this.bestEl.textContent = 'BEST: 0';
+
+    this.scoresheetEl = document.createElement('div');
+    this.scoresheetEl.className = 'firefly-hud__card firefly-hud__scoresheet';
+
+    const createTierRow = (tier: 'gold' | 'amber' | 'blue', label: string): HTMLSpanElement => {
+      const row = document.createElement('div');
+      row.className = `firefly-hud__tier firefly-hud__tier--${tier}`;
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'firefly-hud__tier-name';
+      nameEl.textContent = label;
+
+      const countEl = document.createElement('span');
+      countEl.className = 'firefly-hud__tier-count';
+      countEl.textContent = 'x0';
+
+      row.append(nameEl, countEl);
+      this.scoresheetEl.appendChild(row);
+      return countEl;
+    };
+
+    this.goldCountEl = createTierRow('gold', 'Gold:');
+    this.amberCountEl = createTierRow('amber', 'Amber:');
+    this.blueCountEl = createTierRow('blue', 'Blue:');
+
+    this.scoreEl = document.createElement('div');
+    this.scoreEl.className = 'firefly-hud__card firefly-hud__score';
+    this.scoreEl.textContent = 'SCORE: 0';
+
+    this.statusEl = document.createElement('div');
+    this.statusEl.className = 'firefly-hud__card firefly-hud__status';
+    this.statusEl.hidden = true;
+
+    this.stackEl.append(this.bestEl, this.scoresheetEl, this.scoreEl, this.statusEl);
+
+    this.timerEl = document.createElement('div');
+    this.timerEl.className = 'firefly-hud__card firefly-hud__timer';
+    this.timerEl.textContent = '60s';
+
+    this.root.append(this.stackEl, this.timerEl);
+    parent.appendChild(this.root);
+  }
+
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.syncVisibility(false);
+  }
+
+  setPhase(phase: TimePhase): void {
+    if (this.currentPhase === phase) return;
+    this.currentPhase = phase;
+    this.root.dataset.phase = phase;
+  }
+
+  update(snap: FireflyMinigameSnapshot): void {
+    const active = snap.state === 'active';
+    const needsRelease = snap.state === 'needs_release';
+    const show = this.visible && (active || needsRelease);
+    this.syncVisibility(show);
+    if (!show) return;
+
+    this.root.classList.toggle('is-release', needsRelease);
+    this.root.classList.toggle('is-urgent', active && snap.timeLeft <= 10);
+
+    this.bestEl.textContent = `BEST: ${snap.bestScore}`;
+    this.goldCountEl.textContent = `x${snap.caughtByTier.gold}`;
+    this.amberCountEl.textContent = `x${snap.caughtByTier.amber}`;
+    this.blueCountEl.textContent = `x${snap.caughtByTier.blue}`;
+    this.scoreEl.textContent = `SCORE: ${snap.score}`;
+
+    if (active) {
+      this.timerEl.hidden = false;
+      this.timerEl.textContent = `${Math.ceil(snap.timeLeft)}s`;
+      this.statusEl.hidden = true;
+    } else {
+      this.timerEl.hidden = true;
+      this.statusEl.hidden = false;
+      this.statusEl.textContent = 'Release at lantern [E]';
+    }
+  }
+
+  private syncVisibility(show: boolean): void {
+    this.root.classList.toggle('is-hidden', !show);
+    this.root.setAttribute('aria-hidden', String(!show));
   }
 }

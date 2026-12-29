@@ -1,11 +1,11 @@
 import './style.css';
-import { Application, Container, Graphics, Sprite, Texture } from 'pixi.js';
-import { PAL } from './palette.ts';
+import { Application, Container, Graphics, Rectangle, Sprite, Texture } from 'pixi.js';
+import { PAL_INT } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
 import { buildWorld, sampleSparkles, sampleFlotsam, riverPoint, nearestRiverCoords } from './world.ts';
 import { TerrainLayer } from './terrain.ts';
 import { SpatialGrid } from './spatial.ts';
-import { buildSprites, loadBoatSprites, SWAY } from './sprites.ts';
+import { buildSprites, loadBoatSprites, loadLanternSprite, SWAY } from './sprites.ts';
 import { Boat, findBoatAnchors } from './boat.ts';
 import { makeGrainCanvas, TAU } from './brush.ts';
 import { Camera } from './camera.ts';
@@ -23,8 +23,16 @@ import {
   type MoteFocus,
 } from './atmosphere.ts';
 import { Character, loadCharacterFrames } from './character.ts';
+import { FireflyMinigame } from './fireflyMinigame.ts';
 import { TimeCycle, type TimeLighting } from './timecycle.ts';
-import { BoatPromptButton, SettingsHudButton, TimeCapsuleHud, TouchControls } from './hud.ts';
+import {
+  BoatPromptButton,
+  FireflyHud,
+  LanternPromptButton,
+  SettingsHudButton,
+  TimeCapsuleHud,
+  TouchControls,
+} from './hud.ts';
 import { FullscreenGate, MainMenu, PauseMenu, SettingsMenu } from './menu.ts';
 import { AudioManager } from './audio.ts';
 import type { Prop, Ripple } from './types.ts';
@@ -42,14 +50,10 @@ function detectMobileDevice(): boolean {
 
 function getVisibleViewportSize(): { w: number; h: number } {
   const vv = window.visualViewport;
-  const w = Math.max(
-    1,
-    Math.ceil(vv?.width ?? (document.documentElement.clientWidth || window.innerWidth))
-  );
-  const h = Math.max(
-    1,
-    Math.ceil(vv?.height ?? (document.documentElement.clientHeight || window.innerHeight))
-  );
+  const layoutW = document.documentElement.clientWidth || window.innerWidth;
+  const layoutH = document.documentElement.clientHeight || window.innerHeight;
+  const w = Math.max(1, Math.ceil(Math.max(vv?.width ?? 0, layoutW)));
+  const h = Math.max(1, Math.ceil(Math.max(vv?.height ?? 0, layoutH)));
   return { w, h };
 }
 
@@ -140,7 +144,7 @@ async function boot(): Promise<void> {
     height: initialView.h,
     resolution: Math.min(window.devicePixelRatio || 1, 2),
     autoDensity: false,
-    backgroundColor: PAL.paper,
+    backgroundColor: 0x1a1d15,
     backgroundAlpha: 1,
     antialias: true,
     powerPreference: 'high-performance',
@@ -150,9 +154,10 @@ async function boot(): Promise<void> {
   const world = buildWorld(1337);
   const cam = new Camera(world, initialView.w, initialView.h);
   const terrain = new TerrainLayer(world, new Rng(9001), cam.bounds());
-  const [sprites, boatSprites, charFrames, fireflyFrames] = await Promise.all([
+  const [sprites, boatSprites, lanternSprite, charFrames, fireflyFrames] = await Promise.all([
     buildSprites(),
     loadBoatSprites(),
+    loadLanternSprite(),
     loadCharacterFrames(),
     loadFireflyFrames(),
   ]);
@@ -260,11 +265,24 @@ async function boot(): Promise<void> {
     }
   });
 
+  let fireflyMinigame: FireflyMinigame | null = null;
+
   const setHudVisible = (visible: boolean): void => {
     hudVisible = visible;
     hud.setVisible(visible);
     settingsHudBtn.setVisible(visible);
-    if (!visible) boatPrompt.setState('hidden');
+    fireflyHud.setVisible(visible);
+    if (!visible) {
+      boatPrompt.setState('hidden');
+      lanternPrompt.setState('hidden', 0, 0);
+    }
+  };
+
+  const interactLantern = (): boolean => {
+    if (mode !== 'playing' || !fireflyMinigame) return false;
+    if (getActiveBoat() !== null) return false;
+    if (!fireflyMinigame.isNearLantern(character.x, character.y)) return false;
+    return fireflyMinigame.interact(timeCycle.sample().phase, character.x, character.y);
   };
 
   const toggleBoat = (): boolean => {
@@ -294,6 +312,15 @@ async function boot(): Promise<void> {
       toggleBoat();
     },
   });
+
+  const lanternPrompt = new LanternPromptButton({
+    onTrigger: () => {
+      interactLantern();
+    },
+  });
+
+  const fireflyHud = new FireflyHud();
+  fireflyHud.setVisible(false);
 
   const touchControls = new TouchControls({
     onMove: (x, y) => input.setVirtualMove(x, y),
@@ -440,7 +467,9 @@ async function boot(): Promise<void> {
     } else if (k === 'p') {
       timeCycle.togglePause();
     } else if (k === 'e') {
-      toggleBoat();
+      if (!toggleBoat()) {
+        interactLantern();
+      }
     }
   });
 
@@ -494,6 +523,9 @@ interface PropNode {
 
 const propGrid = new SpatialGrid<PropNode>(256);
 let visiblePropNodes: PropNode[] = [];
+const propScratchA: PropNode[] = [];
+const propScratchB: PropNode[] = [];
+let usePropScratchA = true;
 for (const p of world.props) {
   const list = sprites[p.type];
   if (!list || list.length === 0) continue;
@@ -589,9 +621,10 @@ worldContainer.addChild(windGraphics);
 const wildlifeGraphics = new Graphics();
 worldContainer.addChild(wildlifeGraphics);
 
+const filterBounds = new Rectangle(-2, -2, initialView.w + 4, initialView.h + 4);
 const postFilter = new PostProcessFilter(grainTexture, initialView.w, initialView.h);
 worldRoot.filters = [postFilter];
-worldRoot.filterArea = app.screen;
+worldRoot.filterArea = filterBounds;
 
 // Rendered above the night color-grading pass so fireflies and night glow stay luminous.
 const nightGlowContainer = new Container();
@@ -608,13 +641,31 @@ moteSystem.setFireflyAssets(fireflySpriteContainer, fireflyFrames);
 const mushroomGlows = createMushroomGlowLayer(world);
 nightGlowContainer.addChild(mushroomGlows.container);
 
+fireflyMinigame = new FireflyMinigame(
+  world,
+  lanternSprite,
+  fireflyFrames,
+  propsContainer,
+  nightGlowContainer,
+  {
+    onStart: () => audio.playMinigameCueSfx('start'),
+    onCatch: (tier) => audio.playFireflyCatchSfx(tier),
+    onEnd: () => audio.playMinigameCueSfx('end'),
+    onRelease: () => audio.playFireflyReleaseSfx(),
+  }
+);
+
 let lastViewW = initialView.w;
 let lastViewH = initialView.h;
 
 function syncViewport(w: number, h: number): void {
   cam.setViewport(w, h);
   postFilter.setViewport(w, h);
-  worldRoot.filterArea = app.screen;
+  filterBounds.x = -2;
+  filterBounds.y = -2;
+  filterBounds.width = w + 4;
+  filterBounds.height = h + 4;
+  worldRoot.filterArea = filterBounds;
   syncOrientationGuard(w, h);
 }
 
@@ -671,10 +722,11 @@ if (isMobile) {
 const riverSegCount = world.river.left.length;
 const visibleRiverSeg = new Uint8Array(riverSegCount);
 
-function updateVisibleRiverSegments(b: { left: number; right: number; top: number; bottom: number }): void {
+function updateVisibleRiverSegments(b: { left: number; right: number; top: number; bottom: number }): boolean {
   visibleRiverSeg.fill(0);
   const center = world.river.center;
   const pad = 160;
+  let hasVisible = false;
   for (let i = 0; i < riverSegCount; i++) {
     const pt = center[i];
     if (pt.x >= b.left - pad && pt.x <= b.right + pad && pt.y >= b.top - pad && pt.y <= b.bottom + pad) {
@@ -683,8 +735,10 @@ function updateVisibleRiverSegments(b: { left: number; right: number; top: numbe
       visibleRiverSeg[prev] = 1;
       visibleRiverSeg[i] = 1;
       visibleRiverSeg[next] = 1;
+      hasVisible = true;
     }
   }
+  return hasVisible;
 }
 
 function drawWaterLayer(t: number, lighting: TimeLighting): void {
@@ -694,7 +748,7 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
   const b = cam.bounds();
   const river = world.river;
   const nRiver = river.left.length;
-  updateVisibleRiverSegments(b);
+  const hasVisibleRiver = updateVisibleRiverSegments(b);
 
   // Subsurface fish silhouettes beneath sparkles, shoreline lapping, and prop wakes
   waterLife.drawFish(g, t, b);
@@ -712,59 +766,61 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
     boatItem.drawWake(g, t);
   }
 
-  // Animated water shimmer (spatially culled by visible river segments before trig/lerp)
-  for (const s of sparkles) {
-    let fi = (s.i0 + t * s.flow) % nRiver;
-    if (fi < 0) fi += nRiver;
-    if (!visibleRiverSeg[fi | 0]) continue;
+  if (hasVisibleRiver) {
+    // Animated water shimmer (spatially culled by visible river segments before trig/lerp)
+    for (const s of sparkles) {
+      let fi = (s.i0 + t * s.flow) % nRiver;
+      if (fi < 0) fi += nRiver;
+      if (!visibleRiverSeg[fi | 0]) continue;
 
-    const u = s.u + Math.sin(t * s.bobSpeed + s.phase) * s.bob;
-    const p = riverPoint(river, fi, u);
-    if (p.x < b.left - 36 || p.x > b.right + 36 || p.y < b.top - 36 || p.y > b.bottom + 36) continue;
-    if (Math.min(u, 1 - u) * p.w < 8) continue;
+      const u = s.u + Math.sin(t * s.bobSpeed + s.phase) * s.bob;
+      const p = riverPoint(river, fi, u);
+      if (p.x < b.left - 36 || p.x > b.right + 36 || p.y < b.top - 36 || p.y > b.bottom + 36) continue;
+      if (Math.min(u, 1 - u) * p.w < 8) continue;
 
-    const pulse = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
-    if (pulse < 0.28) continue;
-    const a = (pulse - 0.28) * 0.55 * lighting.waterGlintAlpha;
-    const x = p.x;
-    const y = p.y;
-    const color = pulse > 0.72 ? lighting.waterGlintColor : PAL.water.light;
-    const width = s.kind === 'glint' ? 1.1 : 1.5;
+      const pulse = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase);
+      if (pulse < 0.28) continue;
+      const a = (pulse - 0.28) * 0.55 * lighting.waterGlintAlpha;
+      const x = p.x;
+      const y = p.y;
+      const color = pulse > 0.72 ? lighting.waterGlintColor : PAL_INT.water.light;
+      const width = s.kind === 'glint' ? 1.1 : 1.5;
 
-    if (s.kind === 'arc') {
-      const w = s.len * (0.75 + pulse * 0.35);
-      const lift = 1.6 + pulse * 1.8;
-      g.moveTo(x - w / 2, y + s.tilt * w * 0.2);
-      g.quadraticCurveTo(x, y - lift, x + w / 2, y - s.tilt * w * 0.2);
-      g.stroke({ color, width, alpha: a, cap: 'round', join: 'round' });
-    } else if (s.kind === 'double') {
-      const w = s.len * (0.75 + pulse * 0.35);
-      const lift = 1.4 + pulse * 1.4;
-      for (let k = 0; k < 2; k++) {
-        const yy = y + k * 4;
-        const ww = w * (1 - k * 0.2);
-        g.moveTo(x - ww / 2, yy);
-        g.quadraticCurveTo(x, yy - lift, x + ww / 2, yy);
-        g.stroke({ color, width, alpha: a * (1 - k * 0.32), cap: 'round', join: 'round' });
+      if (s.kind === 'arc') {
+        const w = s.len * (0.75 + pulse * 0.35);
+        const lift = 1.6 + pulse * 1.8;
+        g.moveTo(x - w / 2, y + s.tilt * w * 0.2);
+        g.quadraticCurveTo(x, y - lift, x + w / 2, y - s.tilt * w * 0.2);
+        g.stroke({ color, width, alpha: a, cap: 'round', join: 'round' });
+      } else if (s.kind === 'double') {
+        const w = s.len * (0.75 + pulse * 0.35);
+        const lift = 1.4 + pulse * 1.4;
+        for (let k = 0; k < 2; k++) {
+          const yy = y + k * 4;
+          const ww = w * (1 - k * 0.2);
+          g.moveTo(x - ww / 2, yy);
+          g.quadraticCurveTo(x, yy - lift, x + ww / 2, yy);
+          g.stroke({ color, width, alpha: a * (1 - k * 0.32), cap: 'round', join: 'round' });
+        }
+      } else if (s.kind === 'curl') {
+        const r = s.r * (0.75 + pulse * 0.35);
+        const start = s.phase + t * 0.08 * s.dir;
+        for (let i = 0; i <= 10; i++) {
+          const tt = i / 10;
+          const ang = start + s.dir * s.turn * tt;
+          const rr = r * (0.55 + tt * 0.55);
+          const px = x + Math.cos(ang) * rr;
+          const py = y + Math.sin(ang) * rr * 0.68;
+          if (i === 0) g.moveTo(px, py);
+          else g.lineTo(px, py);
+        }
+        g.stroke({ color, width, alpha: a, cap: 'round', join: 'round' });
+      } else {
+        const w = s.len * (0.35 + pulse * 0.35);
+        g.moveTo(x - w / 2, y);
+        g.lineTo(x + w / 2, y + s.tilt * 2);
+        g.stroke({ color, width, alpha: a * 0.9, cap: 'round', join: 'round' });
       }
-    } else if (s.kind === 'curl') {
-      const r = s.r * (0.75 + pulse * 0.35);
-      const start = s.phase + t * 0.08 * s.dir;
-      for (let i = 0; i <= 10; i++) {
-        const tt = i / 10;
-        const ang = start + s.dir * s.turn * tt;
-        const rr = r * (0.55 + tt * 0.55);
-        const px = x + Math.cos(ang) * rr;
-        const py = y + Math.sin(ang) * rr * 0.68;
-        if (i === 0) g.moveTo(px, py);
-        else g.lineTo(px, py);
-      }
-      g.stroke({ color, width, alpha: a, cap: 'round', join: 'round' });
-    } else {
-      const w = s.len * (0.35 + pulse * 0.35);
-      g.moveTo(x - w / 2, y);
-      g.lineTo(x + w / 2, y + s.tilt * 2);
-      g.stroke({ color, width, alpha: a * 0.9, cap: 'round', join: 'round' });
     }
   }
 
@@ -776,66 +832,64 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
     const rad = r.size * (0.25 + k * 1.15);
     const a = (1 - k) * 0.22;
     g.ellipse(p.x, p.y, rad, rad * 0.62);
-    g.stroke({ color: PAL.water.light, width: 1.2, alpha: a, cap: 'round' });
+    g.stroke({ color: PAL_INT.water.light, width: 1.2, alpha: a, cap: 'round' });
     if (k < 0.6) {
       g.ellipse(p.x, p.y, rad * 0.55, rad * 0.34);
-      g.stroke({ color: PAL.water.glint, width: 0.9, alpha: a * 0.6, cap: 'round' });
+      g.stroke({ color: PAL_INT.water.glint, width: 0.9, alpha: a * 0.6, cap: 'round' });
     }
   }
 
-  // Floating leaves and petals riding the current
-  for (const f of flotsam) {
-    let fi = (f.i0 + t * f.flow) % nRiver;
-    if (fi < 0) fi += nRiver;
-    if (!visibleRiverSeg[fi | 0]) continue;
+  if (hasVisibleRiver) {
+    // Floating leaves and petals riding the current
+    for (const f of flotsam) {
+      let fi = (f.i0 + t * f.flow) % nRiver;
+      if (fi < 0) fi += nRiver;
+      if (!visibleRiverSeg[fi | 0]) continue;
 
-    const u = f.u + Math.sin(t * f.bobSpeed + f.phase) * f.bob;
-    const p = riverPoint(river, fi, u);
-    if (p.x < b.left - 24 || p.x > b.right + 24 || p.y < b.top - 24 || p.y > b.bottom + 24) continue;
-    if (Math.min(u, 1 - u) * p.w < 7) continue;
+      const u = f.u + Math.sin(t * f.bobSpeed + f.phase) * f.bob;
+      const p = riverPoint(river, fi, u);
+      if (p.x < b.left - 24 || p.x > b.right + 24 || p.y < b.top - 24 || p.y > b.bottom + 24) continue;
+      if (Math.min(u, 1 - u) * p.w < 7) continue;
 
-    const sz = f.size;
-    const rot = f.spin + t * f.spinSpeed * f.dir;
-    const cos = Math.cos(rot);
-    const sin = Math.sin(rot);
-    const alpha = 0.55 + 0.2 * Math.sin(t * 0.6 + f.phase);
+      const sz = f.size;
+      const rot = f.spin + t * f.spinSpeed * f.dir;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const alpha = 0.55 + 0.2 * Math.sin(t * 0.6 + f.phase);
 
-    const rotPt = (lx: number, ly: number): [number, number] => [
-      p.x + lx * cos - ly * sin,
-      p.y + lx * sin + ly * cos,
-    ];
+      if (f.kind === 'petal') {
+        // Approximate rotated ellipse with a 10-point polygon
+        const pts: number[] = [];
+        for (let i = 0; i < 10; i++) {
+          const a = (i / 10) * TAU;
+          const lx = Math.cos(a) * sz;
+          const ly = Math.sin(a) * sz * 0.55;
+          pts.push(p.x + lx * cos - ly * sin, p.y + lx * sin + ly * cos);
+        }
+        g.poly(pts, true);
+        g.fill({ color: f.color, alpha });
 
-    if (f.kind === 'petal') {
-      // Approximate rotated ellipse with a 10-point polygon
-      const pts: number[] = [];
-      for (let i = 0; i < 10; i++) {
-        const a = (i / 10) * TAU;
-        const [wx, wy] = rotPt(Math.cos(a) * sz, Math.sin(a) * sz * 0.55);
-        pts.push(wx, wy);
+        const dx = sz * 0.7 * cos;
+        const dy = sz * 0.7 * sin;
+        g.moveTo(p.x - dx, p.y - dy);
+        g.lineTo(p.x + dx, p.y + dy);
+        g.stroke({ color: 0x5c5344, width: 0.6, alpha: alpha * 0.5 * 0.5, cap: 'round' });
+      } else {
+        const dx = sz * cos;
+        const dy = sz * sin;
+        const px = sin * sz * 0.72;
+        const py = cos * sz * 0.72;
+        g.moveTo(p.x - dx, p.y - dy);
+        g.quadraticCurveTo(p.x + px, p.y - py, p.x + dx, p.y + dy);
+        g.quadraticCurveTo(p.x - px, p.y + py, p.x - dx, p.y - dy);
+        g.fill({ color: f.color, alpha });
+
+        const vx = dx * 0.85;
+        const vy = dy * 0.85;
+        g.moveTo(p.x - vx, p.y - vy);
+        g.lineTo(p.x + vx, p.y + vy);
+        g.stroke({ color: 0x46542c, width: 0.7, alpha: alpha * 0.55 * 0.6, cap: 'round' });
       }
-      g.poly(pts, true);
-      g.fill({ color: f.color, alpha });
-
-      const [x0, y0] = rotPt(-sz * 0.7, 0);
-      const [x1, y1] = rotPt(sz * 0.7, 0);
-      g.moveTo(x0, y0);
-      g.lineTo(x1, y1);
-      g.stroke({ color: '#5c5344', width: 0.6, alpha: alpha * 0.5 * 0.5, cap: 'round' });
-    } else {
-      const [lx, ly] = rotPt(-sz, 0);
-      const [rx, ry] = rotPt(sz, 0);
-      const [cx1, cy1] = rotPt(0, -sz * 0.72);
-      const [cx2, cy2] = rotPt(0, sz * 0.72);
-      g.moveTo(lx, ly);
-      g.quadraticCurveTo(cx1, cy1, rx, ry);
-      g.quadraticCurveTo(cx2, cy2, lx, ly);
-      g.fill({ color: f.color, alpha });
-
-      const [vx0, vy0] = rotPt(-sz * 0.85, 0);
-      const [vx1, vy1] = rotPt(sz * 0.85, 0);
-      g.moveTo(vx0, vy0);
-      g.lineTo(vx1, vy1);
-      g.stroke({ color: '#46542c', width: 0.7, alpha: alpha * 0.55 * 0.6, cap: 'round' });
     }
   }
 }
@@ -939,7 +993,8 @@ function updateProps(dt: number, t: number): void {
     prev.sprite.visible = false;
   }
   const b = cam.bounds();
-  const nextVisible = propGrid.queryBounds(b, 240);
+  const nextVisible = propGrid.queryBounds(b, 240, usePropScratchA ? propScratchA : propScratchB);
+  usePropScratchA = !usePropScratchA;
   const charSpeed = Math.hypot(character.vx, character.vy);
   const moveDirX = charSpeed > 10 ? character.vx / charSpeed : 0;
 
@@ -1208,9 +1263,9 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       const sin = Math.sin(fp.angle);
       // Soft tiny rotated paw print matching the muted dirt palette
       g.ellipse(fp.x, fp.y, 2.4, 1.5);
-      g.fill({ color: PAL.dirt.dark, alpha });
+      g.fill({ color: PAL_INT.dirt.dark, alpha });
       g.circle(fp.x + cos * 1.4 - sin * 0.9, fp.y + sin * 1.4 + cos * 0.9, 0.85);
-      g.fill({ color: PAL.inkSoft, alpha: alpha * 0.55 });
+      g.fill({ color: PAL_INT.inkSoft, alpha: alpha * 0.55 });
     }
   };
 
@@ -1254,8 +1309,11 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       }
     },
     onSit: (sitting: boolean): void => audio.playSitEmote(sitting),
-    onHopStart: (): void => {
+    onHopStart: (x: number, y: number): void => {
       audio.playHopSfx('jump');
+      if (mode === 'playing' && getActiveBoat() === null) {
+        fireflyMinigame?.tryCatchAt(x, y);
+      }
     },
     onHopLand: (x: number, y: number): void => {
       const tNow = performance.now() / 1000;
@@ -1405,17 +1463,37 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     if (shouldShowHud !== hudVisible) {
       setHudVisible(shouldShowHud);
     }
-    if (shouldShowHud) {
-      const boardableBoat = activeBoat ? null : findNearestBoardableBoat();
-      boatPrompt.setState(
-        activeBoat ? (activeBoat.canExit ? 'exit' : 'hidden') : boardableBoat ? 'enter' : 'hidden'
-      );
-    }
 
     const lighting = timeCycle.sample();
     hud.update(lighting);
     touchControls.setPhase(lighting.phase);
     boatPrompt.setPhase(lighting.phase);
+    lanternPrompt.setPhase(lighting.phase);
+    fireflyHud.setPhase(lighting.phase);
+
+    fireflyMinigame?.update(dt, t, cam.bounds(), lighting, character.x, character.y);
+
+    if (shouldShowHud) {
+      const boardableBoat = activeBoat ? null : findNearestBoardableBoat();
+      const boatState = activeBoat
+        ? activeBoat.canExit
+          ? 'exit'
+          : 'hidden'
+        : boardableBoat
+          ? 'enter'
+          : 'hidden';
+      boatPrompt.setState(boatState);
+
+      if (fireflyMinigame) {
+        const snap = fireflyMinigame.getSnapshot();
+        fireflyHud.update(snap);
+        if (boatState === 'hidden' && activeBoat === null) {
+          lanternPrompt.setState(snap.promptState, snap.caughtCount, snap.bestScore);
+        } else {
+          lanternPrompt.setState('hidden', snap.caughtCount, snap.bestScore);
+        }
+      }
+    }
 
     const sitting = mode !== 'menu' && activeBoat === null && character.state === 'sit';
     touchControls.setSitting(sitting);
@@ -1511,6 +1589,14 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     audio,
     ripples,
     wildlife,
+    get fireflyMinigame() {
+      return fireflyMinigame?.getSnapshot() ?? null;
+    },
+    advanceFireflyTimer(seconds: number) {
+      if (!fireflyMinigame || seconds <= 0) return;
+      const lightingNow = timeCycle.sample();
+      fireflyMinigame.update(seconds, performance.now() / 1000, cam.bounds(), lightingNow, character.x, character.y);
+    },
   };
 }
 

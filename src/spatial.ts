@@ -28,13 +28,13 @@ export class SpatialGrid<T> {
     bucket.push({ x, y, item });
   }
 
-  queryRadius(x: number, y: number, r: number): T[] {
+  queryRadius(x: number, y: number, r: number, out: T[] = []): T[] {
     const minCx = Math.floor((x - r) / this.cellSize);
     const maxCx = Math.floor((x + r) / this.cellSize);
     const minCy = Math.floor((y - r) / this.cellSize);
     const maxCy = Math.floor((y + r) / this.cellSize);
     const r2 = r * r;
-    const out: T[] = [];
+    out.length = 0;
 
     for (let cy = minCy; cy <= maxCy; cy++) {
       for (let cx = minCx; cx <= maxCx; cx++) {
@@ -53,12 +53,12 @@ export class SpatialGrid<T> {
     return out;
   }
 
-  queryBounds(bounds: Bounds, pad = 0): T[] {
+  queryBounds(bounds: Bounds, pad = 0, out: T[] = []): T[] {
     const minCx = Math.floor((bounds.left - pad) / this.cellSize);
     const maxCx = Math.floor((bounds.right + pad) / this.cellSize);
     const minCy = Math.floor((bounds.top - pad) / this.cellSize);
     const maxCy = Math.floor((bounds.bottom + pad) / this.cellSize);
-    const out: T[] = [];
+    out.length = 0;
 
     for (let cy = minCy; cy <= maxCy; cy++) {
       for (let cx = minCx; cx <= maxCx; cx++) {

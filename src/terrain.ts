@@ -1,11 +1,44 @@
 import { Container, Sprite, Texture } from 'pixi.js';
 import { PAL } from './palette.ts';
-import { blobPoints, closedPath, tuft, blade, TAU } from './brush.ts';
-import { Rng, fbm, makeValueNoise } from './rng.ts';
+import { blobPoints, closedPath, smoothstep, tuft, blade, TAU } from './brush.ts';
+import { Rng, fbm, makeSimplexNoise, makeValueNoise, lerp, clamp } from './rng.ts';
 import { SpatialGrid } from './spatial.ts';
-import type { Bounds, Vec2, World } from './types.ts';
+import type { Bounds, Prop, Vec2, World } from './types.ts';
 
 export const CHUNK_SIZE = 512;
+const FIELD_STEP = 4;
+const GRID_DIM = CHUNK_SIZE / FIELD_STEP + 1;
+
+type Rgb = readonly [number, number, number];
+
+function hexToRgb(hex: string): Rgb {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff];
+}
+
+const RGB = {
+  grassBase: hexToRgb(PAL.grass.base),
+  grassLight: hexToRgb(PAL.grass.light),
+  grassDark: hexToRgb(PAL.grass.dark),
+  grassDeep: hexToRgb(PAL.grass.deep),
+  mossBase: hexToRgb(PAL.moss.base),
+  mossHumus: hexToRgb(PAL.moss.humus),
+  scrubBase: hexToRgb(PAL.scrub.base),
+  scrubLight: hexToRgb(PAL.scrub.light),
+  scrubDark: hexToRgb(PAL.scrub.dark),
+  scrubSand: hexToRgb(PAL.scrub.sand),
+  marshBase: hexToRgb(PAL.marsh.base),
+  marshLight: hexToRgb(PAL.marsh.light),
+  marshDark: hexToRgb(PAL.marsh.dark),
+  dirtDark: hexToRgb(PAL.dirt.dark),
+} as const;
+
+function pixelDither(wx: number, wy: number): number {
+  let h = (Math.imul(wx | 0, 374761393) + Math.imul(wy | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return ((h & 255) / 255 - 0.5) * 2.4;
+}
 
 interface DrawItem {
   draw: (ctx: CanvasRenderingContext2D) => void;
@@ -26,14 +59,29 @@ export class TerrainLayer {
   private readonly cols: number;
   private readonly rows: number;
   private readonly chunks: ChunkCell[] = [];
-  private readonly grassBuckets: DrawItem[][];
   private readonly pathBuckets: DrawItem[][];
   private readonly waterBuckets: DrawItem[][];
   private readonly bankBuckets: DrawItem[][];
   private readonly pathGrid: SpatialGrid<{ x: number; y: number; r: number }>;
+  private readonly groundPropGrid: SpatialGrid<Prop>;
+  private readonly warpNoiseA;
+  private readonly warpNoiseB;
+  private readonly broadNoise;
+  private readonly midNoise;
+  private readonly fineNoise;
+  private readonly warmthNoise;
+  private readonly gridR = new Float32Array(GRID_DIM * GRID_DIM);
+  private readonly gridG = new Float32Array(GRID_DIM * GRID_DIM);
+  private readonly gridB = new Float32Array(GRID_DIM * GRID_DIM);
+  private readonly midBuf = new Float32Array(GRID_DIM * GRID_DIM);
+  private readonly canopyBuf = new Float32Array(GRID_DIM * GRID_DIM);
+  private readonly humusBuf = new Float32Array(GRID_DIM * GRID_DIM);
+  private readonly fieldImageData = new ImageData(CHUNK_SIZE, CHUNK_SIZE);
   private readonly detailSeed: number;
   private lastBounds: Bounds;
   private idleScheduled = false;
+  private unbakedCount: number;
+  private readonly visibleChunks: ChunkCell[] = [];
 
   constructor(world: World, rng: Rng, initialBounds: Bounds, detailSeed = 9001) {
     this.world = world;
@@ -42,12 +90,31 @@ export class TerrainLayer {
     this.cols = Math.ceil(world.W / CHUNK_SIZE);
     this.rows = Math.ceil(world.H / CHUNK_SIZE);
     const total = this.cols * this.rows;
+    this.unbakedCount = total;
 
-    this.grassBuckets = Array.from({ length: total }, () => []);
     this.pathBuckets = Array.from({ length: total }, () => []);
     this.waterBuckets = Array.from({ length: total }, () => []);
     this.bankBuckets = Array.from({ length: total }, () => []);
     this.pathGrid = new SpatialGrid<{ x: number; y: number; r: number }>(256);
+    this.groundPropGrid = new SpatialGrid<Prop>(256);
+
+    this.warpNoiseA = makeSimplexNoise((detailSeed ^ 0x13579bdf) >>> 0);
+    this.warpNoiseB = makeSimplexNoise((detailSeed ^ 0x2468ace1) >>> 0);
+    this.broadNoise = makeSimplexNoise((detailSeed ^ 0x369cf258) >>> 0);
+    this.midNoise = makeSimplexNoise((detailSeed ^ 0x51a7b3c9) >>> 0);
+    this.fineNoise = makeSimplexNoise((detailSeed ^ 0x6b2f19a3) >>> 0);
+    this.warmthNoise = makeSimplexNoise((detailSeed ^ 0x7f4a2d15) >>> 0);
+
+    for (const p of world.props) {
+      if (
+        p.type === 'tree' ||
+        p.type === 'bush' ||
+        p.type === 'stone' ||
+        p.type === 'stump'
+      ) {
+        this.groundPropGrid.insert(p.x, p.y, p);
+      }
+    }
 
     if (world.paths) {
       for (const p of world.paths) {
@@ -80,16 +147,16 @@ export class TerrainLayer {
       }
     }
 
-    this.precomputeGrass(rng);
-    this.precomputeClusterGround(rng);
     this.precomputePaths(rng);
     this.precomputeWater(rng);
     this.precomputeBanks(rng);
 
     // Synchronously bake initial viewport chunks around start
-    for (const cell of this.chunks) {
-      if (this.intersects(cell, initialBounds, 128)) {
-        this.bakeChunk(cell);
+    const { minCx, maxCx, minCy, maxCy } = this.chunkRange(initialBounds, 128);
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      const rowOffset = cy * this.cols;
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        this.bakeChunk(this.chunks[rowOffset + cx]);
       }
     }
     this.updateVisibility(initialBounds);
@@ -115,154 +182,289 @@ export class TerrainLayer {
     }
   }
 
-  private precomputeGrass(rng: Rng): void {
-    const areaRatio = (this.world.W * this.world.H) / (2200 * 2200);
-    const patchCount = Math.round(920 * areaRatio);
-    for (let i = 0; i < patchCount; i++) {
-      const cx = rng.range(0, this.world.W);
-      const cy = rng.range(0, this.world.H);
-      const rx = rng.range(80, 340);
-      const ry = rx * rng.range(0.45, 0.9);
-      const reg = this.world.regionAt ? this.world.regionAt(cx, cy) : 'meadow';
-      const tone =
-        reg === 'woods'
-          ? rng.pick([PAL.grass.dark, PAL.grass.deep, PAL.moss.base, PAL.grass.dark])
-          : reg === 'marsh'
-            ? rng.pick([PAL.marsh.base, PAL.marsh.dark, PAL.marsh.light, PAL.grass.deep])
-            : reg === 'scrubland'
-              ? rng.pick([PAL.scrub.base, PAL.scrub.light, PAL.scrub.dark, PAL.scrub.sand])
-              : rng.pick([PAL.grass.light, PAL.grass.light, PAL.grass.base, PAL.grass.dark]);
-      const alpha = reg === 'meadow' ? rng.range(0.08, 0.22) : rng.range(0.14, 0.34);
-      const path = closedPath(blobPoints(rng, cx, cy, rx, ry, 0.24, 9));
-      const pad = rx * 1.3;
-      this.bucketInsert(this.grassBuckets, cx - pad, cy - pad, cx + pad, cy + pad, {
-        draw(ctx) {
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = tone;
-          ctx.fill(path);
-        },
-      });
-    }
+  private stampSmoothEllipse(
+    buf: Float32Array,
+    ox: number,
+    oy: number,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    strength: number,
+    organicWarp: number
+  ): void {
+    const gx0 = Math.max(0, Math.floor((cx - rx - ox) / FIELD_STEP));
+    const gx1 = Math.min(GRID_DIM - 1, Math.ceil((cx + rx - ox) / FIELD_STEP));
+    const gy0 = Math.max(0, Math.floor((cy - ry - oy) / FIELD_STEP));
+    const gy1 = Math.min(GRID_DIM - 1, Math.ceil((cy + ry - oy) / FIELD_STEP));
+    if (gx0 > gx1 || gy0 > gy1) return;
 
-    const clumpCount = Math.round(1600 * areaRatio);
-    for (let i = 0; i < clumpCount; i++) {
-      const cx = rng.range(0, this.world.W);
-      const cy = rng.range(0, this.world.H);
-      const rx = rng.range(16, 62);
-      const ry = rx * rng.range(0.5, 0.9);
-      const alpha = rng.range(0.06, 0.15);
-      const reg = this.world.regionAt ? this.world.regionAt(cx, cy) : 'meadow';
-      const color =
-        reg === 'woods'
-          ? rng.chance(0.75)
-            ? PAL.grass.dark
-            : PAL.grass.deep
-          : reg === 'marsh'
-            ? rng.chance(0.65)
-              ? PAL.marsh.dark
-              : PAL.grass.deep
-            : reg === 'scrubland'
-              ? rng.chance(0.6)
-                ? PAL.scrub.sand
-                : PAL.scrub.dark
-              : rng.chance(0.65)
-                ? PAL.grass.dark
-                : PAL.grass.light;
-      const path = closedPath(blobPoints(rng, cx, cy, rx, ry, 0.3, 7));
-      const pad = rx * 1.35;
-      this.bucketInsert(this.grassBuckets, cx - pad, cy - pad, cx + pad, cy + pad, {
-        draw(ctx) {
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = color;
-          ctx.fill(path);
-        },
-      });
+    const invRx2 = 1 / (rx * rx);
+    const invRy2 = 1 / (ry * ry);
+
+    for (let gy = gy0; gy <= gy1; gy++) {
+      const wy = oy + gy * FIELD_STEP + 0.5;
+      const dy = wy - cy;
+      const dy2 = dy * dy * invRy2;
+      const rowOffset = gy * GRID_DIM;
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const wx = ox + gx * FIELD_STEP + 0.5;
+        const dx = wx - cx;
+        const d2 = dx * dx * invRx2 + dy2;
+        if (d2 >= 1.25) continue;
+
+        const idx = rowOffset + gx;
+        const wob = organicWarp > 0 ? (this.midBuf[idx] - 0.5) * organicWarp : 0;
+        const d2eff = d2 * (1 + wob);
+        if (d2eff >= 1) continue;
+
+        const f = 1 - d2eff;
+        const w = f * f * f * strength;
+        buf[idx] = 1 - (1 - buf[idx]) * (1 - w);
+      }
     }
   }
 
-  private precomputeClusterGround(rng: Rng): void {
-    const shadowColor = '#2e351f';
-    for (const p of this.world.props) {
-      if (p.type === 'tree') {
-        const reg = this.world.regionAt ? this.world.regionAt(p.x, p.y) : 'meadow';
-        const rx = rng.range(58, 88) * p.scale;
-        const ry = rx * rng.range(0.5, 0.65);
-        const cx = p.x + rng.range(-6, 6);
-        const cy = p.y + rng.range(0, 6);
-        const outerColor =
-          reg === 'scrubland' ? PAL.scrub.dark : reg === 'marsh' ? PAL.marsh.dark : PAL.moss.dark;
-        const innerColor = reg === 'scrubland' ? PAL.dirt.dark : PAL.moss.humus;
-        const outerAlpha = reg === 'meadow' ? rng.range(0.24, 0.34) : rng.range(0.3, 0.44);
-        const innerAlpha = rng.range(0.2, 0.32);
-        const outerPath = closedPath(blobPoints(rng, cx, cy, rx, ry, 0.28, 8));
-        const innerPath = closedPath(blobPoints(rng, cx, cy + 2, rx * 0.56, ry * 0.52, 0.24, 7));
+  private paintGroundField(ctx: CanvasRenderingContext2D, ox: number, oy: number): void {
+    this.canopyBuf.fill(0);
+    this.humusBuf.fill(0);
 
-        // Soft canopy + trunk contact oval shadow
-        const shRx = 46 * p.scale;
-        const shRy = 22 * p.scale;
-        const trunkRx = 20 * p.scale;
-        const trunkRy = 10 * p.scale;
-        const pad = rx * 1.35;
-        this.bucketInsert(this.grassBuckets, cx - pad, cy - pad, cx + pad, cy + pad, {
-          draw(ctx) {
-            ctx.globalAlpha = outerAlpha;
-            ctx.fillStyle = outerColor;
-            ctx.fill(outerPath);
-            ctx.globalAlpha = innerAlpha;
-            ctx.fillStyle = innerColor;
-            ctx.fill(innerPath);
-
-            ctx.globalAlpha = 0.16;
-            ctx.fillStyle = shadowColor;
-            ctx.beginPath();
-            ctx.ellipse(p.x + 5, p.y + 2, shRx, shRy, 0, 0, TAU);
-            ctx.fill();
-
-            ctx.globalAlpha = 0.22;
-            ctx.beginPath();
-            ctx.ellipse(p.x + 2, p.y + 1, trunkRx, trunkRy, 0, 0, TAU);
-            ctx.fill();
-          },
-        });
-      } else if (p.type === 'bush') {
-        const rx = 38 * p.scale;
-        const ry = 18 * p.scale;
-        const mossPath = closedPath(blobPoints(rng, p.x, p.y + 2, rx * 1.25, ry * 1.3, 0.25, 7));
-        const pad = rx * 1.6;
-        this.bucketInsert(this.grassBuckets, p.x - pad, p.y - pad, p.x + pad, p.y + pad, {
-          draw(ctx) {
-            ctx.globalAlpha = 0.2;
-            ctx.fillStyle = PAL.moss.dark;
-            ctx.fill(mossPath);
-
-            ctx.globalAlpha = 0.18;
-            ctx.fillStyle = shadowColor;
-            ctx.beginPath();
-            ctx.ellipse(p.x + 3, p.y + 1, rx, ry, 0, 0, TAU);
-            ctx.fill();
-          },
-        });
-      } else if (p.type === 'stone' || p.type === 'log' || p.type === 'stump') {
-        const scaleMult = p.type === 'stump' ? 0.68 : 1;
-        const rx = rng.range(30, 46) * p.scale * scaleMult;
-        const ry = rx * 0.52;
-        const path = closedPath(blobPoints(rng, p.x, p.y + 2, rx * 1.15, ry * 1.15, 0.24, 7));
-        const pad = rx * 1.4;
-        this.bucketInsert(this.grassBuckets, p.x - pad, p.y - pad, p.x + pad, p.y + pad, {
-          draw(ctx) {
-            ctx.globalAlpha = 0.22;
-            ctx.fillStyle = PAL.dirt.dark;
-            ctx.fill(path);
-
-            ctx.globalAlpha = 0.2;
-            ctx.fillStyle = shadowColor;
-            ctx.beginPath();
-            ctx.ellipse(p.x + 2, p.y + 1, rx * 0.85, ry * 0.82, 0, 0, TAU);
-            ctx.fill();
-          },
-        });
+    // Precompute mid-scale noise first so prop moss washes get organic silhouettes
+    for (let gy = 0; gy < GRID_DIM; gy++) {
+      const wy = oy + gy * FIELD_STEP + 0.5;
+      const rowOffset = gy * GRID_DIM;
+      for (let gx = 0; gx < GRID_DIM; gx++) {
+        const wx = ox + gx * FIELD_STEP + 0.5;
+        const warpX = wx + (this.warpNoiseA(wx * 0.0021, wy * 0.0021) - 0.5) * 140;
+        const warpY = wy + (this.warpNoiseB(wx * 0.0021 + 31.7, wy * 0.0021 + 17.3) - 0.5) * 140;
+        this.midBuf[rowOffset + gx] = fbm(
+          this.midNoise,
+          warpX * 0.0068 + 12.3,
+          warpY * 0.0068 + 45.1,
+          2,
+          2.0,
+          0.5
+        );
       }
     }
+
+    // Merge nearby tree/bush/stone/stump ground washes via smooth union
+    const nearbyProps = this.groundPropGrid.queryBounds(
+      { left: ox, right: ox + CHUNK_SIZE, top: oy, bottom: oy + CHUNK_SIZE },
+      150
+    );
+    for (const p of nearbyProps) {
+      if (p.type === 'tree') {
+        const reg = this.world.regionAt ? this.world.regionAt(p.x, p.y) : 'meadow';
+        const canopyStrength = reg === 'meadow' || reg === 'scrubland' ? 0.28 : 0.36;
+        this.stampSmoothEllipse(
+          this.canopyBuf,
+          ox,
+          oy,
+          p.x + 5 * p.scale,
+          p.y + 3 * p.scale,
+          92 * p.scale,
+          52 * p.scale,
+          canopyStrength,
+          0.26
+        );
+        this.stampSmoothEllipse(
+          this.humusBuf,
+          ox,
+          oy,
+          p.x + 2 * p.scale,
+          p.y + 1 * p.scale,
+          38 * p.scale,
+          19 * p.scale,
+          0.26,
+          0.18
+        );
+      } else if (p.type === 'bush') {
+        this.stampSmoothEllipse(
+          this.canopyBuf,
+          ox,
+          oy,
+          p.x + 2 * p.scale,
+          p.y + 2 * p.scale,
+          48 * p.scale,
+          25 * p.scale,
+          0.22,
+          0.22
+        );
+      } else {
+        const scaleMult = p.type === 'stump' ? 0.72 : 1;
+        this.stampSmoothEllipse(
+          this.humusBuf,
+          ox,
+          oy,
+          p.x + 1.5 * p.scale,
+          p.y + 1.5 * p.scale,
+          36 * p.scale * scaleMult,
+          19 * p.scale * scaleMult,
+          0.2,
+          0.18
+        );
+      }
+    }
+
+    // Evaluate smooth biome-blended base color + tonal swells on the 129x129 grid
+    const getBiomeWeights = this.world.biomeWeightsAt;
+    for (let gy = 0; gy < GRID_DIM; gy++) {
+      const wy = oy + gy * FIELD_STEP + 0.5;
+      const rowOffset = gy * GRID_DIM;
+      for (let gx = 0; gx < GRID_DIM; gx++) {
+        const wx = ox + gx * FIELD_STEP + 0.5;
+        const idx = rowOffset + gx;
+
+        const warpX = wx + (this.warpNoiseA(wx * 0.0021, wy * 0.0021) - 0.5) * 140;
+        const warpY = wy + (this.warpNoiseB(wx * 0.0021 + 31.7, wy * 0.0021 + 17.3) - 0.5) * 140;
+
+        const broad = fbm(this.broadNoise, warpX * 0.0022, warpY * 0.0022, 3, 2.0, 0.5);
+        const mid = this.midBuf[idx];
+        const fine = this.fineNoise(wx * 0.02 + 5.1, wy * 0.02 + 9.4);
+        const warmth = smoothstep(
+          0.28,
+          0.72,
+          this.warmthNoise(warpX * 0.0032 + 21.4, warpY * 0.0032 + 8.7)
+        );
+
+        const rawTone = broad * 0.64 + mid * 0.27 + fine * 0.09;
+        const tone = smoothstep(0.28, 0.72, rawTone);
+
+        // Meadow color
+        let mR: number;
+        let mG: number;
+        let mB: number;
+        if (tone < 0.5) {
+          const t = tone * 2;
+          mR = lerp(lerp(RGB.grassBase[0], RGB.grassDark[0], 0.58), RGB.grassBase[0], t);
+          mG = lerp(lerp(RGB.grassBase[1], RGB.grassDark[1], 0.58), RGB.grassBase[1], t);
+          mB = lerp(lerp(RGB.grassBase[2], RGB.grassDark[2], 0.58), RGB.grassBase[2], t);
+        } else {
+          const t = (tone - 0.5) * 2;
+          mR = lerp(RGB.grassBase[0], lerp(RGB.grassBase[0], RGB.grassLight[0], 0.72), t);
+          mG = lerp(RGB.grassBase[1], lerp(RGB.grassBase[1], RGB.grassLight[1], 0.72), t);
+          mB = lerp(RGB.grassBase[2], lerp(RGB.grassBase[2], RGB.grassLight[2], 0.72), t);
+        }
+        mR += (warmth - 0.5) * 5;
+        mG += (warmth - 0.5) * 3;
+        mB -= (warmth - 0.5) * 4;
+
+        // Woods color
+        const wDipR = lerp(RGB.grassDark[0], RGB.mossBase[0], 0.5);
+        const wDipG = lerp(RGB.grassDark[1], RGB.mossBase[1], 0.5);
+        const wDipB = lerp(RGB.grassDark[2], RGB.mossBase[2], 0.5);
+        const wMidR = lerp(RGB.grassBase[0], RGB.grassDark[0], 0.52);
+        const wMidG = lerp(RGB.grassBase[1], RGB.grassDark[1], 0.52);
+        const wMidB = lerp(RGB.grassBase[2], RGB.grassDark[2], 0.52);
+        const wHiR = lerp(RGB.grassBase[0], RGB.grassLight[0], 0.3);
+        const wHiG = lerp(RGB.grassBase[1], RGB.grassLight[1], 0.3);
+        const wHiB = lerp(RGB.grassBase[2], RGB.grassLight[2], 0.3);
+        const wt = tone < 0.5 ? tone * 2 : (tone - 0.5) * 2;
+        const woR = tone < 0.5 ? lerp(wDipR, wMidR, wt) : lerp(wMidR, wHiR, wt);
+        const woG = tone < 0.5 ? lerp(wDipG, wMidG, wt) : lerp(wMidG, wHiG, wt);
+        const woB = tone < 0.5 ? lerp(wDipB, wMidB, wt) : lerp(wMidB, wHiB, wt);
+
+        // Marsh color
+        const maDipR = lerp(RGB.marshBase[0], RGB.marshDark[0], 0.55);
+        const maDipG = lerp(RGB.marshBase[1], RGB.marshDark[1], 0.55);
+        const maDipB = lerp(RGB.marshBase[2], RGB.marshDark[2], 0.55);
+        const maMidR = lerp(RGB.marshBase[0], RGB.marshLight[0], 0.35);
+        const maMidG = lerp(RGB.marshBase[1], RGB.marshLight[1], 0.35);
+        const maMidB = lerp(RGB.marshBase[2], RGB.marshLight[2], 0.35);
+        const maR = tone < 0.5 ? lerp(maDipR, maMidR, wt) : lerp(maMidR, RGB.marshLight[0], wt);
+        const maG = tone < 0.5 ? lerp(maDipG, maMidG, wt) : lerp(maMidG, RGB.marshLight[1], wt);
+        const maB = tone < 0.5 ? lerp(maDipB, maMidB, wt) : lerp(maMidB, RGB.marshLight[2], wt);
+
+        // Scrubland color
+        const sDipR = lerp(RGB.scrubBase[0], RGB.scrubDark[0], 0.65);
+        const sDipG = lerp(RGB.scrubBase[1], RGB.scrubDark[1], 0.65);
+        const sDipB = lerp(RGB.scrubBase[2], RGB.scrubDark[2], 0.65);
+        const sHiR = lerp(RGB.scrubBase[0], RGB.scrubLight[0], 0.72);
+        const sHiG = lerp(RGB.scrubBase[1], RGB.scrubLight[1], 0.72);
+        const sHiB = lerp(RGB.scrubBase[2], RGB.scrubLight[2], 0.72);
+        const sbR = tone < 0.5 ? lerp(sDipR, RGB.scrubBase[0], wt) : lerp(RGB.scrubBase[0], sHiR, wt);
+        const sbG = tone < 0.5 ? lerp(sDipG, RGB.scrubBase[1], wt) : lerp(RGB.scrubBase[1], sHiG, wt);
+        const sbB = tone < 0.5 ? lerp(sDipB, RGB.scrubBase[2], wt) : lerp(RGB.scrubBase[2], sHiB, wt);
+        const scR = lerp(sbR, RGB.scrubSand[0], warmth * 0.45);
+        const scG = lerp(sbG, RGB.scrubSand[1], warmth * 0.45);
+        const scB = lerp(sbB, RGB.scrubSand[2], warmth * 0.45);
+
+        const bw = getBiomeWeights
+          ? getBiomeWeights(wx, wy)
+          : { meadow: 1, woods: 0, marsh: 0, scrubland: 0 };
+
+        let r = mR * bw.meadow + woR * bw.woods + maR * bw.marsh + scR * bw.scrubland;
+        let g = mG * bw.meadow + woG * bw.woods + maG * bw.marsh + scG * bw.scrubland;
+        let b = mB * bw.meadow + woB * bw.woods + maB * bw.marsh + scB * bw.scrubland;
+
+        const canopy = this.canopyBuf[idx];
+        if (canopy > 0.001) {
+          const mossR = lerp(lerp(RGB.mossBase[0], RGB.grassDeep[0], 0.35), RGB.scrubDark[0], bw.scrubland);
+          const mossG = lerp(lerp(RGB.mossBase[1], RGB.grassDeep[1], 0.35), RGB.scrubDark[1], bw.scrubland);
+          const mossB = lerp(lerp(RGB.mossBase[2], RGB.grassDeep[2], 0.35), RGB.scrubDark[2], bw.scrubland);
+          const blend = canopy * 0.52;
+          r = lerp(r, mossR, blend);
+          g = lerp(g, mossG, blend);
+          b = lerp(b, mossB, blend);
+        }
+
+        const humus = this.humusBuf[idx];
+        if (humus > 0.001) {
+          const humR = lerp(lerp(RGB.mossHumus[0], RGB.grassDark[0], 0.42), RGB.dirtDark[0], bw.scrubland);
+          const humG = lerp(lerp(RGB.mossHumus[1], RGB.grassDark[1], 0.42), RGB.dirtDark[1], bw.scrubland);
+          const humB = lerp(lerp(RGB.mossHumus[2], RGB.grassDark[2], 0.42), RGB.dirtDark[2], bw.scrubland);
+          const blend = humus * 0.42;
+          r = lerp(r, humR, blend);
+          g = lerp(g, humG, blend);
+          b = lerp(b, humB, blend);
+        }
+
+        this.gridR[idx] = r;
+        this.gridG[idx] = g;
+        this.gridB[idx] = b;
+      }
+    }
+
+    // Bilinearly upsample the 129x129 grid into 512x512 with micro-dithering to eliminate banding
+    const data = this.fieldImageData.data;
+    for (let py = 0; py < CHUNK_SIZE; py++) {
+      const gy = py >> 2;
+      const ty = (py & 3) * 0.25;
+      const wy = oy + py;
+      const row0 = gy * GRID_DIM;
+      const row1 = row0 + GRID_DIM;
+      const pxRowOffset = py * CHUNK_SIZE;
+
+      for (let px = 0; px < CHUNK_SIZE; px++) {
+        const gx = px >> 2;
+        const tx = (px & 3) * 0.25;
+        const wx = ox + px;
+
+        const i00 = row0 + gx;
+        const i10 = i00 + 1;
+        const i01 = row1 + gx;
+        const i11 = i01 + 1;
+
+        const w00 = (1 - tx) * (1 - ty);
+        const w10 = tx * (1 - ty);
+        const w01 = (1 - tx) * ty;
+        const w11 = tx * ty;
+
+        const dither = pixelDither(wx, wy);
+        const r = this.gridR[i00] * w00 + this.gridR[i10] * w10 + this.gridR[i01] * w01 + this.gridR[i11] * w11 + dither;
+        const g = this.gridG[i00] * w00 + this.gridG[i10] * w10 + this.gridG[i01] * w01 + this.gridG[i11] * w11 + dither;
+        const b = this.gridB[i00] * w00 + this.gridB[i10] * w10 + this.gridB[i01] * w01 + this.gridB[i11] * w11 + dither;
+
+        const out = (pxRowOffset + px) << 2;
+        data[out] = clamp(Math.round(r), 0, 255);
+        data[out + 1] = clamp(Math.round(g), 0, 255);
+        data[out + 2] = clamp(Math.round(b), 0, 255);
+        data[out + 3] = 255;
+      }
+    }
+
+    ctx.putImageData(this.fieldImageData, 0, 0);
   }
 
   private precomputePaths(rng: Rng): void {
@@ -385,13 +587,17 @@ export class TerrainLayer {
         draw(ctx) {
           ctx.lineJoin = 'round';
           ctx.lineCap = 'round';
-          ctx.globalAlpha = 0.46;
+          ctx.globalAlpha = 0.16;
+          ctx.strokeStyle = PAL.dirt.edge;
+          ctx.lineWidth = 12;
+          ctx.stroke(r.path);
+          ctx.globalAlpha = 0.34;
           ctx.strokeStyle = PAL.dirt.edge;
           ctx.lineWidth = 6;
           ctx.stroke(r.path);
           ctx.globalAlpha = 0.14;
-          ctx.strokeStyle = PAL.inkSoft;
-          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = PAL.dirt.edge;
+          ctx.lineWidth = 1.1;
           ctx.stroke(r.path);
         },
       };
@@ -435,8 +641,8 @@ export class TerrainLayer {
       ctx.fillStyle = fill;
       ctx.fill();
       ctx.globalAlpha = inkAlpha;
-      ctx.strokeStyle = PAL.inkSoft;
-      ctx.lineWidth = 0.9;
+      ctx.strokeStyle = PAL.stone.dark;
+      ctx.lineWidth = 0.65;
       ctx.stroke();
       ctx.restore();
     };
@@ -532,7 +738,7 @@ export class TerrainLayer {
           const cx = (sx + ex) * 0.5 + rng.range(-2.5, 2.5);
           const cy = (sy + ey) * 0.5 + rng.range(-2.5, 2.5);
           const alpha = rng.range(0.18, 0.32);
-          const strokeCol = rng.chance(0.6) ? PAL.inkSoft : PAL.dirt.dark;
+          const strokeCol = rng.chance(0.6) ? PAL.dirt.edge : PAL.dirt.dark;
           this.bucketInsert(
             this.pathBuckets,
             Math.min(sx, ex) - 6,
@@ -544,7 +750,7 @@ export class TerrainLayer {
                 ctx.save();
                 ctx.globalAlpha = alpha;
                 ctx.strokeStyle = strokeCol;
-                ctx.lineWidth = 0.95;
+                ctx.lineWidth = 0.75;
                 ctx.lineCap = 'round';
                 ctx.beginPath();
                 ctx.moveTo(sx, sy);
@@ -937,11 +1143,18 @@ export class TerrainLayer {
       this.bucketInsert(this.bankBuckets, pt.x - 24, pt.y - 26, pt.x + 24, pt.y + 18, {
         draw(ctx) {
           if (hasMoss) {
-            ctx.globalAlpha = 0.25;
-            ctx.fillStyle = PAL.grass.deep;
+            ctx.save();
+            ctx.translate(pt.x, pt.y + 2);
+            ctx.scale(1, mossRy / mossRx);
+            const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, mossRx);
+            grad.addColorStop(0, 'rgba(147, 164, 79, 0.26)');
+            grad.addColorStop(0.55, 'rgba(147, 164, 79, 0.12)');
+            grad.addColorStop(1, 'rgba(147, 164, 79, 0)');
+            ctx.fillStyle = grad;
             ctx.beginPath();
-            ctx.ellipse(pt.x, pt.y + 2, mossRx, mossRy, 0, 0, TAU);
+            ctx.arc(0, 0, mossRx, 0, TAU);
             ctx.fill();
+            ctx.restore();
           }
           for (const bl of blades) {
             blade(ctx, bl.x0, bl.y0, bl.x1, bl.y1, bl.bow, bl.w, bl.color, bl.a);
@@ -1026,33 +1239,36 @@ export class TerrainLayer {
   private bakeChunk(cell: ChunkCell): void {
     if (cell.baked) return;
     cell.baked = true;
+    this.unbakedCount--;
 
     const canvas = document.createElement('canvas');
     canvas.width = CHUNK_SIZE;
     canvas.height = CHUNK_SIZE;
     const ctx = canvas.getContext('2d')!;
 
-    ctx.fillStyle = PAL.grass.base;
-    ctx.fillRect(0, 0, CHUNK_SIZE, CHUNK_SIZE);
+    this.paintGroundField(ctx, cell.ox, cell.oy);
 
     ctx.save();
     ctx.translate(-cell.ox, -cell.oy);
 
     const idx = cell.cy * this.cols + cell.cx;
-    for (const item of this.grassBuckets[idx]) {
-      item.draw(ctx);
-    }
     for (const item of this.pathBuckets[idx]) {
       item.draw(ctx);
     }
     ctx.globalAlpha = 1;
 
-    // Water body
+    // Water body with softly feathered bank shadow
     const path = this.world.river.path;
     ctx.save();
-    ctx.strokeStyle = 'rgba(88, 102, 58, 0.16)';
-    ctx.lineWidth = 26;
     ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(88, 102, 58, 0.05)';
+    ctx.lineWidth = 38;
+    ctx.stroke(path);
+    ctx.strokeStyle = 'rgba(88, 102, 58, 0.07)';
+    ctx.lineWidth = 24;
+    ctx.stroke(path);
+    ctx.strokeStyle = 'rgba(88, 102, 58, 0.08)';
+    ctx.lineWidth = 12;
     ctx.stroke(path);
     ctx.restore();
 
@@ -1098,49 +1314,72 @@ export class TerrainLayer {
 
     const sprite = new Sprite(Texture.from(canvas));
     sprite.position.set(cell.ox, cell.oy);
+    sprite.visible = false;
     cell.sprite = sprite;
     this.container.addChild(sprite);
   }
 
-  private intersects(cell: ChunkCell, bounds: Bounds, pad: number): boolean {
-    return (
-      cell.ox + CHUNK_SIZE >= bounds.left - pad &&
-      cell.ox <= bounds.right + pad &&
-      cell.oy + CHUNK_SIZE >= bounds.top - pad &&
-      cell.oy <= bounds.bottom + pad
-    );
+  private chunkRange(bounds: Bounds, pad: number): {
+    minCx: number;
+    maxCx: number;
+    minCy: number;
+    maxCy: number;
+  } {
+    return {
+      minCx: Math.max(0, Math.ceil((bounds.left - pad) / CHUNK_SIZE) - 1),
+      maxCx: Math.min(this.cols - 1, Math.floor((bounds.right + pad) / CHUNK_SIZE)),
+      minCy: Math.max(0, Math.ceil((bounds.top - pad) / CHUNK_SIZE) - 1),
+      maxCy: Math.min(this.rows - 1, Math.floor((bounds.bottom + pad) / CHUNK_SIZE)),
+    };
   }
 
   private updateVisibility(bounds: Bounds): void {
-    for (const cell of this.chunks) {
-      if (cell.sprite) {
-        cell.sprite.visible = this.intersects(cell, bounds, 64);
+    for (let i = 0; i < this.visibleChunks.length; i++) {
+      const sp = this.visibleChunks[i].sprite;
+      if (sp) sp.visible = false;
+    }
+    this.visibleChunks.length = 0;
+
+    const { minCx, maxCx, minCy, maxCy } = this.chunkRange(bounds, 64);
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      const rowOffset = cy * this.cols;
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const cell = this.chunks[rowOffset + cx];
+        if (cell.sprite) {
+          cell.sprite.visible = true;
+          this.visibleChunks.push(cell);
+        }
       }
     }
   }
 
   private findNearestUnbaked(bounds: Bounds, pad: number): ChunkCell | null {
+    if (this.unbakedCount <= 0) return null;
     const vcx = (bounds.left + bounds.right) * 0.5;
     const vcy = (bounds.top + bounds.bottom) * 0.5;
     let best: ChunkCell | null = null;
     let bestD2 = Infinity;
 
-    for (const cell of this.chunks) {
-      if (cell.baked) continue;
-      if (!this.intersects(cell, bounds, pad)) continue;
-      const dx = cell.ox + CHUNK_SIZE * 0.5 - vcx;
-      const dy = cell.oy + CHUNK_SIZE * 0.5 - vcy;
-      const d2 = dx * dx + dy * dy;
-      if (d2 < bestD2) {
-        bestD2 = d2;
-        best = cell;
+    const { minCx, maxCx, minCy, maxCy } = this.chunkRange(bounds, pad);
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      const rowOffset = cy * this.cols;
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const cell = this.chunks[rowOffset + cx];
+        if (cell.baked) continue;
+        const dx = cell.ox + CHUNK_SIZE * 0.5 - vcx;
+        const dy = cell.oy + CHUNK_SIZE * 0.5 - vcy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestD2) {
+          bestD2 = d2;
+          best = cell;
+        }
       }
     }
     return best;
   }
 
   private scheduleIdlePrebake(): void {
-    if (this.idleScheduled) return;
+    if (this.idleScheduled || this.unbakedCount <= 0) return;
     if (!this.findNearestUnbaked(this.lastBounds, CHUNK_SIZE * 1.5)) return;
     this.idleScheduled = true;
 
@@ -1151,7 +1390,7 @@ export class TerrainLayer {
         this.bakeChunk(next);
         this.updateVisibility(this.lastBounds);
       }
-      if (this.findNearestUnbaked(this.lastBounds, CHUNK_SIZE * 1.5)) {
+      if (this.unbakedCount > 0 && this.findNearestUnbaked(this.lastBounds, CHUNK_SIZE * 1.5)) {
         this.scheduleIdlePrebake();
       }
     };
@@ -1165,12 +1404,14 @@ export class TerrainLayer {
 
   update(bounds: Bounds): void {
     this.lastBounds = bounds;
-    // Synchronously bake at most 1 unbaked chunk per frame if it is within visible margin
-    const urgent = this.findNearestUnbaked(bounds, 64);
-    if (urgent) {
-      this.bakeChunk(urgent);
-    } else {
-      this.scheduleIdlePrebake();
+    if (this.unbakedCount > 0) {
+      // Synchronously bake at most 1 unbaked chunk per frame if it is within visible margin
+      const urgent = this.findNearestUnbaked(bounds, 64);
+      if (urgent) {
+        this.bakeChunk(urgent);
+      } else {
+        this.scheduleIdlePrebake();
+      }
     }
     this.updateVisibility(bounds);
   }
