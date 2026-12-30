@@ -99,21 +99,22 @@ export class PostProcessFilter extends Filter {
     u.uVignetteInvSpan = 1 / Math.max(r1 - r0, 1);
   }
 
-  setTimeLighting(lighting: TimeLighting, chillFactor = 0): void {
+  setTimeLighting(lighting: TimeLighting, chillFactor = 0, releaseGlow = 0): void {
     const chill = clamp(chillFactor, 0, 1);
-    const warmBlend = 0.06 * chill;
+    const rel = clamp(releaseGlow, 0, 1);
+    const warmBlend = 0.06 * chill + 0.09 * rel;
     const brightness = lighting.brightness;
     const u = this.resources.postUniforms.uniforms;
-    u.uTintColor[0] = lerp(lighting.tintColor[0], 1.02, warmBlend) * brightness;
+    u.uTintColor[0] = lerp(lighting.tintColor[0], 1.03, warmBlend) * brightness;
     u.uTintColor[1] = lerp(lighting.tintColor[1], 0.99, warmBlend) * brightness;
-    u.uTintColor[2] = lerp(lighting.tintColor[2], 0.94, warmBlend) * brightness;
+    u.uTintColor[2] = lerp(lighting.tintColor[2], 0.92, warmBlend) * brightness;
     u.uShadowTint[0] = lighting.shadowTint[0];
     u.uShadowTint[1] = lighting.shadowTint[1];
     u.uShadowTint[2] = lighting.shadowTint[2];
-    u.uSaturation = lighting.saturation;
+    u.uSaturation = lighting.saturation + 0.08 * rel;
     u.uVignetteColor[0] = lighting.vignetteColor[0];
     u.uVignetteColor[1] = lighting.vignetteColor[1];
     u.uVignetteColor[2] = lighting.vignetteColor[2];
-    u.uVignetteStrength = Math.min(0.48, lighting.vignetteStrength + 0.085 * chill);
+    u.uVignetteStrength = Math.min(0.55, lighting.vignetteStrength + 0.085 * chill + 0.14 * rel);
   }
 }

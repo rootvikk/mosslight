@@ -3,6 +3,13 @@ import { clamp, lerp } from './rng.ts';
 import type { Input } from './input.ts';
 import type { Bounds, Vec2, World } from './types.ts';
 
+export interface CameraCinematicTarget {
+  x: number;
+  y: number;
+  zoom: number;
+  blend: number;
+}
+
 export interface CameraFollowTarget {
   x: number;
   y: number;
@@ -10,10 +17,13 @@ export interface CameraFollowTarget {
   sitting?: boolean;
   scenicBiasX?: number;
   scenicBiasY?: number;
+  cinematic?: CameraCinematicTarget | null;
 }
 
 const NORMAL_FOLLOW_RATE = 14;
 const CHILL_FOLLOW_RATE = 2.4;
+const CINEMATIC_FOLLOW_RATE = 6.8;
+const CINEMATIC_ZOOM_RATE = 4.6;
 const WHEEL_ZOOM_RATE = 14;
 const PINCH_ZOOM_RATE = 32;
 const SIT_ZOOM_IN_RATE = 2.2;
@@ -43,6 +53,7 @@ export class Camera {
   private targetZoom = 1.5;
   private manualZoom = 1.5;
   private wasSitting = false;
+  private wasCinematic = false;
   private chillBlend = 0;
   private chillTime = 0;
   private scenicX = 0;
@@ -112,9 +123,19 @@ export class Camera {
 
   update(dt: number, input: Input, follow?: CameraFollowTarget): void {
     const d = input.consume();
-    const sitting = Boolean(follow?.sitting);
+    const cin = follow?.cinematic && follow.cinematic.blend > 0 ? follow.cinematic : null;
+    const cinBlend = cin ? clamp(cin.blend, 0, 1) : 0;
+    const sitting = !cin && Boolean(follow?.sitting);
 
-    if (sitting && !this.wasSitting) {
+    if (cin) {
+      this.targetZoom = clamp(lerp(this.manualZoom, cin.zoom, cinBlend), this.minZoom, this.maxZoom);
+      this.hasZoomAnchor = false;
+      this.panOffsetX = 0;
+      this.panOffsetY = 0;
+    } else if (this.wasCinematic) {
+      this.targetZoom = sitting ? this.maxZoom : this.manualZoom;
+      this.hasZoomAnchor = false;
+    } else if (sitting && !this.wasSitting) {
       this.targetZoom = this.maxZoom;
       this.hasZoomAnchor = false;
       this.panOffsetX = 0;
@@ -123,9 +144,10 @@ export class Camera {
       this.targetZoom = this.manualZoom;
       this.hasZoomAnchor = false;
     }
+    this.wasCinematic = Boolean(cin);
     this.wasSitting = sitting;
 
-    if (d.dx || d.dy) {
+    if (!cin && (d.dx || d.dy)) {
       if (follow) {
         this.panOffsetX -= d.dx / this.zoom;
         this.panOffsetY -= d.dy / this.zoom;
@@ -136,7 +158,7 @@ export class Camera {
       }
     }
 
-    if (!sitting && d.zoom !== 1) {
+    if (!cin && !sitting && d.zoom !== 1) {
       this.manualZoom = clamp(this.manualZoom * d.zoom, this.minZoom, this.maxZoom);
       this.targetZoom = this.manualZoom;
       this.zoomAnchorX = d.zoomX;
@@ -148,7 +170,9 @@ export class Camera {
     if (this.zoom !== this.targetZoom) {
       const prevZoom = this.zoom;
       let zoomRate = this.zoomSource === 'pinch' ? PINCH_ZOOM_RATE : WHEEL_ZOOM_RATE;
-      if (sitting) {
+      if (cin) {
+        zoomRate = CINEMATIC_ZOOM_RATE;
+      } else if (sitting) {
         zoomRate = SIT_ZOOM_IN_RATE;
       } else if (!this.hasZoomAnchor) {
         zoomRate = follow?.moving ? WALK_ZOOM_OUT_RATE : SIT_ZOOM_OUT_RATE;
@@ -215,8 +239,15 @@ export class Camera {
         this.panOffsetX *= decay;
         this.panOffsetY *= decay;
       }
-      this.tx = follow.x + this.panOffsetX + driftX;
-      this.ty = follow.y + this.panOffsetY + driftY;
+      const baseTx = follow.x + this.panOffsetX + driftX;
+      const baseTy = follow.y + this.panOffsetY + driftY;
+      if (cin) {
+        this.tx = lerp(baseTx, cin.x, cinBlend);
+        this.ty = lerp(baseTy, cin.y, cinBlend);
+      } else {
+        this.tx = baseTx;
+        this.ty = baseTy;
+      }
     } else {
       const k = input.keys;
       let mx = 0;
@@ -235,7 +266,8 @@ export class Camera {
 
     this.clamp();
 
-    const followRate = lerp(NORMAL_FOLLOW_RATE, CHILL_FOLLOW_RATE, this.chillBlend);
+    const baseFollowRate = lerp(NORMAL_FOLLOW_RATE, CHILL_FOLLOW_RATE, this.chillBlend);
+    const followRate = cin ? lerp(baseFollowRate, CINEMATIC_FOLLOW_RATE, cinBlend) : baseFollowRate;
     const s = 1 - Math.exp(-dt * followRate);
     this.x += (this.tx - this.x) * s;
     this.y += (this.ty - this.y) * s;

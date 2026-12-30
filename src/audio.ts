@@ -434,13 +434,58 @@ export class AudioManager {
     }
   }
 
-  playFireflyReleaseSfx(): void {
+  playFireflyReleaseChargeSfx(): void {
     if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
-    const notes = [523.25, 659.25, 783.99, 987.77, 1174.66];
-    notes.forEach((freq, idx) => {
-      this.playTone(freq, now + idx * 0.055, 0.32, 0.055, 'sine');
-    });
+    this.playTone(392.0, now, 0.56, 0.036, 'sine', 523.25);
+    this.playTone(587.33, now + 0.06, 0.52, 0.028, 'triangle', 783.99);
+
+    if (this.sfxGain && this.pinkNoise) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.pinkNoise;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(900, now);
+      filter.frequency.exponentialRampToValueAtTime(1900, now + 0.56);
+      filter.Q.value = 1.6;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.045, now + 0.42);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.6);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      noise.start(now, Math.random() * 1.2, 0.65);
+    }
+  }
+
+  playFireflyReleaseSfx(count = 6, hasRare = false, newBest = false): void {
+    if (!this.canPlaySfx() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Warm foundational chord pad
+    this.playTone(261.63, now, 0.85, 0.042, 'sine');
+    this.playTone(392.0, now + 0.03, 0.85, 0.036, 'sine');
+
+    // Ascending celesta/harp cascade
+    const notes = [523.25, 659.25, 783.99, 987.77, 1174.66, 1318.51, 1567.98];
+    const stepCount = count >= 8 ? notes.length : Math.min(notes.length, 5);
+    for (let i = 0; i < stepCount; i++) {
+      this.playTone(notes[i], now + i * 0.065, 0.44, 0.048, 'sine');
+      if (i % 2 === 0) {
+        this.playTone(notes[i] * 0.5, now + i * 0.065 + 0.01, 0.34, 0.022, 'triangle');
+      }
+    }
+
+    // Extra shimmering high bell notes for rare catches or a new best score
+    if (hasRare || newBest) {
+      this.playTone(1975.53, now + 0.36, 0.52, 0.034, 'sine');
+      this.playTone(2349.32, now + 0.46, 0.62, 0.03, 'sine');
+    }
+    if (newBest) {
+      this.playTone(2637.02, now + 0.58, 0.7, 0.028, 'sine');
+    }
   }
 
   playMinigameCueSfx(kind: 'start' | 'end'): void {

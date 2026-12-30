@@ -1,19 +1,31 @@
 import { Container, Graphics, Sprite, Text, Texture } from 'pixi.js';
 import { getRadialGlowTexture } from './atmosphere.ts';
-import { Rng, clamp } from './rng.ts';
+import { Rng, clamp, lerp } from './rng.ts';
 import { isWalkable } from './world.ts';
 import type { TimeLighting, TimePhase } from './timecycle.ts';
 import type { Bounds, SpriteFrame, Vec2, World } from './types.ts';
 
 export type FireflyTier = 'gold' | 'amber' | 'blue';
-export type MinigameState = 'idle' | 'active' | 'needs_release';
+export type MinigameState = 'idle' | 'active' | 'needs_release' | 'releasing';
 export type LanternPromptState = 'hidden' | 'start' | 'day_hint' | 'release';
+
+export interface FireflyReleaseCameraDirective {
+  x: number;
+  y: number;
+  zoom: number;
+  blend: number;
+  letterbox: number;
+  glow: number;
+  lanternX: number;
+  lanternY: number;
+}
 
 export interface FireflyMinigameHooks {
   onStart?: () => void;
   onCatch?: (tier: FireflyTier, points: number) => void;
   onEnd?: (newBest: boolean, score: number, caughtCount: number) => void;
-  onRelease?: (count: number) => void;
+  onReleaseStart?: (count: number, hasRare: boolean, newBest: boolean) => void;
+  onRelease?: (count: number, hasRare: boolean, newBest: boolean) => void;
 }
 
 export interface FireflyMinigameSnapshot {
@@ -127,14 +139,61 @@ interface ZipOrb {
 }
 
 interface ReleasedFirefly {
+  originX: number;
+  originY: number;
   x: number;
   y: number;
   vx: number;
   vy: number;
   phase: number;
+  age: number;
   life: number;
   maxLife: number;
   tier: FireflyTier;
+  launchDuration: number;
+  strandAngle: number;
+  angularVel: number;
+  targetRadius: number;
+  targetRise: number;
+  hoverX: number;
+  hoverY: number;
+  hoverHold: number;
+  driftVx: number;
+  driftVy: number;
+  anchorShiftX: number;
+  anchorShiftY: number;
+  trail: Array<{ x: number; y: number }>;
+  trailTimer: number;
+}
+
+interface ShockwaveRing {
+  x: number;
+  y: number;
+  startRadius: number;
+  maxRadius: number;
+  life: number;
+  maxLife: number;
+  color: number;
+  width: number;
+}
+
+interface ReleaseCinematic {
+  node: LanternNode;
+  elapsed: number;
+  chargeEnd: number;
+  bloomEnd: number;
+  canopyEnd: number;
+  duration: number;
+  count: number;
+  score: number;
+  newBest: boolean;
+  hasRare: boolean;
+  tiers: FireflyTier[];
+  bloomFired: boolean;
+  crownFired: boolean;
+  bannerSpawned: boolean;
+  sparkTimer: number;
+  lanternFlash: number;
 }
 
 interface FloatingPopup {
@@ -142,12 +201,19 @@ interface FloatingPopup {
   life: number;
   maxLife: number;
   vy: number;
+  fadeIn?: number;
+  popScale?: boolean;
 }
 
 interface TrappedOrb {
   phase: number;
   speed: number;
   tier: FireflyTier;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / Math.max(1e-5, edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 const BEST_SCORE_KEY = 'mosslight.fireflyBestScore';
@@ -358,12 +424,14 @@ export class FireflyMinigame {
   private readonly bursts: BurstParticle[] = [];
   private readonly zipOrbs: ZipOrb[] = [];
   private readonly released: ReleasedFirefly[] = [];
+  private readonly shockwaves: ShockwaveRing[] = [];
   private readonly trappedOrbs: TrappedOrb[] = [];
   private readonly popups: FloatingPopup[] = [];
 
   private activeLantern: LanternNode | null = null;
   private nearestLantern: LanternNode;
   private state: MinigameState = 'idle';
+  private releaseCinematic: ReleaseCinematic | null = null;
   private score = 0;
   private bestScore = loadBestScore();
   private caughtCount = 0;
@@ -503,6 +571,11 @@ export class FireflyMinigame {
         ? this.findNearestNode(charX, charY).node
         : this.nearestLantern;
 
+    if (this.state === 'releasing') {
+      this.skipReleaseCinematic();
+      return true;
+    }
+
     if (this.state === 'needs_release') {
       this.releaseAll(target);
       return true;
@@ -603,11 +676,91 @@ export class FireflyMinigame {
           this.respawnCooldown = 0.25;
         }
       }
+    } else if (this.state === 'releasing') {
+      this.updateReleaseCinematic(dt);
     }
 
     this.updateBugs(dt, t);
     this.updateEffects(dt);
     this.render(t, bounds, lighting, charX, charY);
+  }
+
+  /**
+   * Returns active camera & post-process directives while the cinematic firefly
+   * release is playing, or null when inactive.
+   */
+  getReleaseDirective(): FireflyReleaseCameraDirective | null {
+    const c = this.releaseCinematic;
+    if (!c) return null;
+
+    const { node, elapsed, chargeEnd, bloomEnd, canopyEnd, duration } = c;
+    const gx = node.glassX;
+    const gy = node.glassY;
+
+    let x = gx;
+    let y = gy - 18;
+    let zoom = 1.92;
+    let blend = 1;
+    let glow = 0;
+
+    if (elapsed < chargeEnd) {
+      const u = clamp(elapsed / chargeEnd, 0, 1);
+      const s = smoothstep(0, 1, u);
+      blend = smoothstep(0, Math.min(0.32, chargeEnd * 0.55), elapsed);
+      x = gx - 4;
+      y = lerp(gy - 8, gy - 22, s);
+      zoom = lerp(1.66, 1.94, s);
+      glow = s;
+    } else if (elapsed < bloomEnd) {
+      const u = clamp((elapsed - chargeEnd) / Math.max(0.01, bloomEnd - chargeEnd), 0, 1);
+      const s = smoothstep(0, 1, u);
+      y = lerp(gy - 22, gy - 104, s);
+      zoom = lerp(1.94, 1.36, s);
+      glow = lerp(1.0, 0.72, s);
+    } else if (elapsed < canopyEnd) {
+      const u = clamp((elapsed - bloomEnd) / Math.max(0.01, canopyEnd - bloomEnd), 0, 1);
+      y = gy - 104 - u * 14;
+      zoom = 1.36;
+      glow = lerp(0.72, 0.25, u);
+    } else {
+      const u = clamp((elapsed - canopyEnd) / Math.max(0.01, duration - canopyEnd), 0, 1);
+      blend = 1 - smoothstep(0, 1, u);
+      y = gy - 118;
+      zoom = 1.36;
+      glow = lerp(0.25, 0, u);
+    }
+
+    const letterboxIn = smoothstep(0, 0.34, elapsed);
+    const letterboxOut = 1 - smoothstep(canopyEnd, duration, elapsed);
+    const letterbox = Math.min(letterboxIn, letterboxOut);
+
+    return {
+      x,
+      y,
+      zoom,
+      blend,
+      letterbox,
+      glow,
+      lanternX: node.x,
+      lanternY: node.y,
+    };
+  }
+
+  /**
+   * Allows skipping the release cinematic after the initial anticipation beat
+   * while ensuring fireflies still bloom cleanly into the night.
+   */
+  skipReleaseCinematic(): boolean {
+    const c = this.releaseCinematic;
+    if (!c || c.elapsed < 0.35) return false;
+    if (!c.bloomFired) {
+      this.triggerSpiralBloom(c);
+    }
+    if (!c.bannerSpawned) {
+      this.spawnReleaseBanner(c);
+    }
+    this.finishReleaseCinematic();
+    return true;
   }
 
   private startRound(node: LanternNode): void {
@@ -664,55 +817,289 @@ export class FireflyMinigame {
 
   private releaseAll(node: LanternNode): void {
     const count = this.caughtCount;
-    const gx = node.glassX;
-    const gy = node.glassY;
-    const visualCount = clamp(count, 6, 36);
+    const score = this.lastRoundScore > 0 ? this.lastRoundScore : this.score;
+    const newBest = this.lastRoundNewBest;
+    const hasRare = this.caughtByTier.blue > 0 || this.caughtByTier.amber > 0;
+    const compact = count <= 4 && !newBest;
+    const visualCount = clamp(Math.max(count * 2, 12), 12, 46);
 
     const tiers: FireflyTier[] = [];
     for (let i = 0; i < this.caughtByTier.blue; i++) tiers.push('blue');
     for (let i = 0; i < this.caughtByTier.amber; i++) tiers.push('amber');
     while (tiers.length < visualCount) tiers.push('gold');
 
-    for (let i = 0; i < visualCount; i++) {
-      const tier = tiers[i % tiers.length];
-      const ang = (i / visualCount) * Math.PI * 2 + this.rng.range(-0.25, 0.25);
-      const speed = this.rng.range(48, 128);
+    // Keep trapped orbs swirling inside the glass during Beat 1 (charge),
+    // while immediately resetting score/count and transitioning to releasing.
+    if (this.trappedOrbs.length < 6) {
+      while (this.trappedOrbs.length < 6) {
+        this.trappedOrbs.push({
+          phase: this.rng.range(0, Math.PI * 2),
+          speed: this.rng.range(1.8, 3.2),
+          tier: tiers[this.trappedOrbs.length % tiers.length],
+        });
+      }
+    }
+
+    const chargeEnd = compact ? 0.5 : 0.65;
+    const bloomEnd = compact ? 1.4 : 1.85;
+    const canopyEnd = compact ? 2.3 : 3.45;
+    const duration = compact ? 2.85 : 4.15;
+
+    this.releaseCinematic = {
+      node,
+      elapsed: 0,
+      chargeEnd,
+      bloomEnd,
+      canopyEnd,
+      duration,
+      count,
+      score,
+      newBest,
+      hasRare,
+      tiers,
+      bloomFired: false,
+      crownFired: false,
+      bannerSpawned: false,
+      sparkTimer: 0,
+      lanternFlash: 0,
+    };
+
+    // Soft inward charge shockwave around the lantern glass
+    this.shockwaves.push({
+      x: node.glassX,
+      y: node.glassY,
+      startRadius: 34,
+      maxRadius: 8,
+      life: chargeEnd,
+      maxLife: chargeEnd,
+      color: 0xfff3b8,
+      width: 1.8,
+    });
+
+    this.activeLantern = node;
+    this.caughtCount = 0;
+    this.score = 0;
+    this.caughtByTier = { gold: 0, amber: 0, blue: 0 };
+    this.state = 'releasing';
+    this.promptState = 'hidden';
+    this.hooks.onReleaseStart?.(count, hasRare, newBest);
+  }
+
+  private updateReleaseCinematic(dt: number): void {
+    const c = this.releaseCinematic;
+    if (!c) {
+      this.state = 'idle';
+      return;
+    }
+
+    c.elapsed += dt;
+    if (c.lanternFlash > 0) {
+      c.lanternFlash = Math.max(0, c.lanternFlash - dt * 2.6);
+    }
+
+    // Beat 1: Subtle charging embers rising from the lantern glass
+    if (!c.bloomFired && c.elapsed < c.chargeEnd) {
+      c.sparkTimer -= dt;
+      if (c.sparkTimer <= 0) {
+        c.sparkTimer = 0.065;
+        const ang = this.rng.range(0, Math.PI * 2);
+        const rad = this.rng.range(4, 14);
+        this.bursts.push({
+          x: c.node.glassX + Math.cos(ang) * rad,
+          y: c.node.glassY + Math.sin(ang) * rad * 0.6,
+          vx: Math.cos(ang) * 8,
+          vy: -this.rng.range(18, 42),
+          life: 0.42,
+          maxLife: 0.42,
+          radius: 2.4,
+          color: 0xfff5bd,
+        });
+      }
+    }
+
+    // Beat 2: Spiral eruption
+    if (!c.bloomFired && c.elapsed >= c.chargeEnd) {
+      this.triggerSpiralBloom(c);
+    }
+
+    // Beat 2b: Crown burst for big catches or a new personal best
+    if (
+      c.bloomFired &&
+      !c.crownFired &&
+      (c.newBest || c.count >= 12) &&
+      c.elapsed >= c.chargeEnd + 0.34
+    ) {
+      c.crownFired = true;
+      const cy = c.node.glassY - 102;
+      this.shockwaves.push({
+        x: c.node.glassX,
+        y: cy,
+        startRadius: 10,
+        maxRadius: 128,
+        life: 0.72,
+        maxLife: 0.72,
+        color: c.newBest ? 0xa4f9ff : 0xffe484,
+        width: 2.2,
+      });
+      for (let i = 0; i < 20; i++) {
+        const ang = (i / 20) * Math.PI * 2 + this.rng.range(-0.12, 0.12);
+        const spd = this.rng.range(48, 125);
+        this.bursts.push({
+          x: c.node.glassX,
+          y: cy,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd * 0.7 - 12,
+          life: 0.8,
+          maxLife: 0.8,
+          radius: i % 3 === 0 ? 4.0 : 3.0,
+          color: i % 2 === 0 ? 0xa4f9ff : 0xfff3ad,
+        });
+      }
+    }
+
+    // Beat 3: Floating celebration banner
+    if (!c.bannerSpawned && c.elapsed >= c.chargeEnd + 0.55) {
+      this.spawnReleaseBanner(c);
+    }
+
+    // Beat 4 complete: return control cleanly
+    if (c.elapsed >= c.duration) {
+      this.finishReleaseCinematic();
+    }
+  }
+
+  private triggerSpiralBloom(c: ReleaseCinematic): void {
+    c.bloomFired = true;
+    c.lanternFlash = 1.0;
+    this.trappedOrbs.length = 0;
+
+    const gx = c.node.glassX;
+    const gy = c.node.glassY;
+    const total = c.tiers.length;
+    const strands = 3;
+
+    for (let i = 0; i < total; i++) {
+      const tier = c.tiers[i % c.tiers.length];
+      const strand = i % strands;
+      const strandFrac = Math.floor(i / strands) / Math.max(1, Math.ceil(total / strands));
+      const strandAngle =
+        (strand / strands) * Math.PI * 2 + strandFrac * 0.55 + this.rng.range(-0.46, 0.46);
+      const angularDir = strand % 2 === 0 ? 1 : -1;
+      const angularVel = angularDir * this.rng.range(4.0, 6.2);
+
+      // Tier height bias: blue rare fireflies soar highest, amber mid, gold warm canopy
+      const tierHeightBonus = tier === 'blue' ? 40 : tier === 'amber' ? 20 : 0;
+      const targetRise = this.rng.range(78, 182) + tierHeightBonus + strandFrac * 22;
+      const targetRadius = this.rng.range(56, 188) + (tier === 'blue' ? 22 : 0);
+
+      const canopyAng = strandAngle + angularDir * 1.45 + this.rng.range(-0.55, 0.55);
+      const canopyRad = this.rng.range(48, 215);
+      const hoverX = Math.cos(canopyAng) * canopyRad;
+      const hoverY = -(targetRise + Math.sin(canopyAng) * 28);
+
+      const launchDuration = this.rng.range(0.75, 1.25) + strandFrac * 0.22;
+      const hoverHold = this.rng.range(1.15, 1.95);
+      const life = launchDuration + hoverHold + this.rng.range(1.1, 1.75);
+
       this.released.push({
-        x: gx + this.rng.range(-3, 3),
-        y: gy + this.rng.range(-3, 3),
-        vx: Math.cos(ang) * speed,
-        vy: Math.sin(ang) * speed * 0.65 - this.rng.range(36, 78),
+        originX: gx,
+        originY: gy,
+        x: gx,
+        y: gy,
+        vx: Math.cos(strandAngle) * 40,
+        vy: -90,
         phase: this.rng.range(0, Math.PI * 2),
-        life: this.rng.range(2.1, 3.3),
-        maxLife: 3.3,
+        age: 0,
+        life,
+        maxLife: life,
         tier,
+        launchDuration,
+        strandAngle,
+        angularVel,
+        targetRadius,
+        targetRise,
+        hoverX,
+        hoverY,
+        hoverHold,
+        driftVx: Math.cos(canopyAng) * this.rng.range(18, 44),
+        driftVy: -this.rng.range(24, 52),
+        anchorShiftX: 0,
+        anchorShiftY: 0,
+        trail: [],
+        trailTimer: 0,
       });
     }
 
-    for (let i = 0; i < 16; i++) {
-      const ang = (i / 16) * Math.PI * 2;
-      const spd = this.rng.range(24, 66);
+    // Twin expanding shockwaves at the glass mouth
+    this.shockwaves.push(
+      {
+        x: gx,
+        y: gy,
+        startRadius: 8,
+        maxRadius: 96,
+        life: 0.58,
+        maxLife: 0.58,
+        color: 0xfff8d6,
+        width: 2.8,
+      },
+      {
+        x: gx,
+        y: gy,
+        startRadius: 6,
+        maxRadius: 148,
+        life: 0.85,
+        maxLife: 0.85,
+        color: c.hasRare ? 0x9ef5ff : 0xffd166,
+        width: 1.8,
+      }
+    );
+
+    // Radiating burst sparks
+    for (let i = 0; i < 24; i++) {
+      const ang = (i / 24) * Math.PI * 2 + this.rng.range(-0.1, 0.1);
+      const spd = this.rng.range(42, 118);
       this.bursts.push({
         x: gx,
         y: gy,
         vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd - 18,
-        life: 0.75,
-        maxLife: 0.75,
-        radius: 3.5,
-        color: i % 4 === 0 ? 0xa4f9ff : 0xfff2a6,
+        vy: Math.sin(ang) * spd * 0.72 - 28,
+        life: 0.85,
+        maxLife: 0.85,
+        radius: i % 4 === 0 ? 4.2 : 3.2,
+        color: i % 5 === 0 && c.hasRare ? 0xa4f9ff : 0xfff2a6,
       });
     }
 
-    this.spawnPopup(gx, gy - 20, `Released ${count}!`, 0xfff2a6);
+    this.hooks.onRelease?.(c.count, c.hasRare, c.newBest);
+  }
 
-    this.caughtCount = 0;
-    this.score = 0;
-    this.caughtByTier = { gold: 0, amber: 0, blue: 0 };
-    this.trappedOrbs.length = 0;
+  private spawnReleaseBanner(c: ReleaseCinematic): void {
+    c.bannerSpawned = true;
+    const gx = c.node.glassX;
+    const gy = c.node.glassY - 242;
+    const noun = c.count === 1 ? 'Firefly' : 'Fireflies';
+    this.spawnPopup(gx, gy, `Released ${c.count} ${noun}!`, 0xfff4b8, {
+      fontSize: 18,
+      maxLife: 2.1,
+      vy: -8,
+      fadeIn: 0.25,
+      popScale: true,
+    });
+    if (c.newBest && c.score > 0) {
+      this.spawnPopup(gx, gy + 24, `★ New Best · ${c.score} ★`, 0x9ef5ff, {
+        fontSize: 14,
+        maxLife: 2.1,
+        vy: -8,
+        fadeIn: 0.35,
+        popScale: true,
+      });
+    }
+  }
+
+  private finishReleaseCinematic(): void {
+    this.releaseCinematic = null;
     this.activeLantern = null;
     this.state = 'idle';
-    this.hooks.onRelease?.(count);
   }
 
   private pickTier(): FireflyTier {
@@ -797,12 +1184,25 @@ export class FireflyMinigame {
     this.spawnPopup(x, y - 16, `+${spec.points}`, spec.coreColor);
   }
 
-  private spawnPopup(x: number, y: number, label: string, color: number): void {
+  private spawnPopup(
+    x: number,
+    y: number,
+    label: string,
+    color: number,
+    opts?: {
+      fontSize?: number;
+      maxLife?: number;
+      vy?: number;
+      fadeIn?: number;
+      popScale?: boolean;
+    }
+  ): void {
+    const maxLife = opts?.maxLife ?? 0.85;
     const text = new Text({
       text: label,
       style: {
         fontFamily: "'Iosevka Charon Mono', ui-monospace, monospace",
-        fontSize: 15,
+        fontSize: opts?.fontSize ?? 15,
         fontWeight: '700',
         fill: color,
         stroke: { color: 0x1b1914, width: 3.5 },
@@ -810,12 +1210,17 @@ export class FireflyMinigame {
     });
     text.anchor.set(0.5, 0.5);
     text.position.set(x, y);
+    if (opts?.fadeIn) {
+      text.alpha = 0;
+    }
     this.popupLayer.addChild(text);
     this.popups.push({
       text,
-      life: 0.85,
-      maxLife: 0.85,
-      vy: -34,
+      life: maxLife,
+      maxLife,
+      vy: opts?.vy ?? -34,
+      fadeIn: opts?.fadeIn,
+      popScale: opts?.popScale,
     });
   }
 
@@ -867,10 +1272,61 @@ export class FireflyMinigame {
         this.released.splice(i, 1);
         continue;
       }
-      r.x += (r.vx + Math.sin(r.phase + r.life * 4) * 26) * dt;
-      r.y += (r.vy - 12) * dt;
-      r.vx *= Math.exp(-dt * 0.65);
-      r.vy *= Math.exp(-dt * 0.45);
+
+      const prevX = r.x;
+      const prevY = r.y;
+      r.age += dt;
+
+      if (r.age <= r.launchDuration) {
+        const u = clamp(r.age / r.launchDuration, 0, 1);
+        const easeOut = 1 - Math.pow(1 - u, 2.5);
+        const ang = r.strandAngle + r.angularVel * r.age;
+        const rad = r.targetRadius * Math.pow(u, 0.72);
+        const rise = r.targetRise * easeOut;
+
+        const hx = r.originX + Math.cos(ang) * rad;
+        const hy = r.originY - rise + Math.sin(ang) * rad * 0.28;
+        const cx = r.originX + r.hoverX;
+        const cy = r.originY + r.hoverY;
+        const canopyMix = smoothstep(0.45, 1.0, u);
+
+        r.x = lerp(hx, cx, canopyMix);
+        r.y = lerp(hy, cy, canopyMix);
+      } else {
+        const hoverAge = r.age - r.launchDuration;
+        const driftBlend = smoothstep(r.hoverHold, r.hoverHold + 0.95, hoverAge);
+        r.anchorShiftX += r.driftVx * driftBlend * dt;
+        r.anchorShiftY += r.driftVy * driftBlend * dt;
+        const bobX = Math.sin(hoverAge * 1.7 + r.phase) * 14;
+        const bobY = Math.cos(hoverAge * 1.35 + r.phase * 1.3) * 8;
+        r.x = r.originX + r.hoverX + bobX + r.anchorShiftX;
+        r.y = r.originY + r.hoverY + bobY + r.anchorShiftY;
+      }
+
+      if (dt > 0) {
+        r.vx = (r.x - prevX) / dt;
+        r.vy = (r.y - prevY) / dt;
+      }
+
+      // Record luminous motion trail during spiral launch & early hover
+      r.trailTimer -= dt;
+      if (r.trailTimer <= 0) {
+        r.trailTimer = 0.028;
+        if (r.age <= r.launchDuration + 0.55) {
+          r.trail.push({ x: r.x, y: r.y });
+          if (r.trail.length > 8) r.trail.shift();
+        } else if (r.trail.length > 0) {
+          r.trail.shift();
+        }
+      }
+    }
+
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const s = this.shockwaves[i];
+      s.life -= dt;
+      if (s.life <= 0) {
+        this.shockwaves.splice(i, 1);
+      }
     }
 
     for (let i = this.popups.length - 1; i >= 0; i--) {
@@ -884,7 +1340,15 @@ export class FireflyMinigame {
       }
       p.text.y += p.vy * dt;
       p.vy *= Math.exp(-dt * 2.2);
-      p.text.alpha = clamp(p.life / 0.35, 0, 1);
+      const elapsed = p.maxLife - p.life;
+      const inAlpha = p.fadeIn ? clamp(elapsed / p.fadeIn, 0, 1) : 1;
+      const outAlpha = clamp(p.life / 0.45, 0, 1);
+      p.text.alpha = Math.min(inAlpha, outAlpha);
+      if (p.popScale) {
+        const popT = clamp(elapsed / 0.28, 0, 1);
+        const s = 0.8 + 0.2 * (1 - Math.pow(1 - popT, 3));
+        p.text.scale.set(s, s);
+      }
     }
   }
 
@@ -950,31 +1414,57 @@ export class FireflyMinigame {
       }
 
       const isActiveFilled = node === this.activeLantern && this.caughtCount > 0;
-      const nodeFill = isActiveFilled ? fillRatio : 0;
-      const baseGlow = isActiveFilled ? 0.62 + 0.38 * nodeFill : pilotGlow;
+      const isChargingRelease =
+        this.releaseCinematic?.node === node && !this.releaseCinematic.bloomFired;
+      const chargeProg = isChargingRelease
+        ? clamp(this.releaseCinematic!.elapsed / this.releaseCinematic!.chargeEnd, 0, 1)
+        : 0;
+      const flashBoost =
+        this.releaseCinematic?.node === node ? this.releaseCinematic.lanternFlash : 0;
+
+      const nodeFill = isActiveFilled ? fillRatio : isChargingRelease ? Math.max(fillRatio, 0.75) : 0;
+      const baseGlow = isActiveFilled || isChargingRelease ? 0.62 + 0.38 * nodeFill : pilotGlow;
+      const chargeHaloMult = isChargingRelease ? 1 + 0.92 * chargeProg * chargeProg : 1;
       const haloRadius =
-        (38 + 86 * nodeFill + (isActiveFilled && this.state === 'needs_release' ? 12 : 0)) * pulse;
+        ((38 + 86 * nodeFill + (isActiveFilled && this.state === 'needs_release' ? 12 : 0)) *
+          pulse *
+          chargeHaloMult) +
+        flashBoost * 115;
       const haloScale = (haloRadius * 2) / glowTex.width;
 
-      node.halo.visible = baseGlow > 0.02;
+      node.halo.visible = baseGlow > 0.02 || flashBoost > 0.01;
       node.halo.position.set(node.glassX, node.glassY);
       node.halo.scale.set(haloScale, haloScale);
-      node.halo.tint = isActiveFilled ? dominantTint : 0xffe484;
-      node.halo.alpha = clamp(baseGlow * (0.55 + 0.35 * nightWeight), 0, 0.9);
+      node.halo.tint = isChargingRelease || flashBoost > 0.1 ? 0xfff7cc : isActiveFilled ? dominantTint : 0xffe484;
+      node.halo.alpha = clamp(
+        baseGlow * (0.55 + 0.35 * nightWeight) + chargeProg * 0.25 + flashBoost * 0.45,
+        0,
+        0.98
+      );
 
-      const coreRadius = (13 + 17 * nodeFill) * pulse;
+      const coreRadius =
+        (13 + 17 * nodeFill) * pulse * (1 + chargeProg * 0.75) + flashBoost * 36;
       const coreScale = (coreRadius * 2) / glowTex.width;
-      node.core.visible = baseGlow > 0.02;
+      node.core.visible = baseGlow > 0.02 || flashBoost > 0.01;
       node.core.position.set(node.glassX, node.glassY);
       node.core.scale.set(coreScale, coreScale);
-      node.core.tint = 0xfff8cc;
-      node.core.alpha = clamp(0.45 + 0.52 * nodeFill, 0, 0.95);
+      node.core.tint = 0xfffce0;
+      node.core.alpha = clamp(0.45 + 0.52 * nodeFill + chargeProg * 0.3 + flashBoost * 0.4, 0, 1);
     }
 
-    // 2. Interactive ground ring & catch-proximity target rings
+    // 2. Interactive ground ring, shockwave pulses & catch-proximity target rings
     this.lanternRingGraphics.clear();
     this.ringGraphics.clear();
-    if (this.nearLantern && this.state !== 'active') {
+    for (const sw of this.shockwaves) {
+      const p = 1 - clamp(sw.life / sw.maxLife, 0, 1);
+      const ease = 1 - Math.pow(1 - p, 2.2);
+      const rad = lerp(sw.startRadius, sw.maxRadius, ease);
+      const alpha = sw.startRadius > sw.maxRadius ? 0.25 + 0.6 * p : (1 - p) * 0.82;
+      this.ringGraphics
+        .circle(sw.x, sw.y, rad)
+        .stroke({ color: sw.color, width: sw.width * (1 - p * 0.45), alpha });
+    }
+    if (this.nearLantern && this.state !== 'active' && this.state !== 'releasing') {
       const ringAlpha =
         this.state === 'needs_release'
           ? 0.78 + 0.18 * Math.sin(t * 4)
@@ -1004,14 +1494,22 @@ export class FireflyMinigame {
     let glowIdx = 0;
     let spriteIdx = 0;
 
-    // 3. Draw trapped fireflies bobbing inside the active lantern glass
+    // 3. Draw trapped fireflies bobbing or swirling in a vortex inside the active lantern glass
     const trappedHost = this.activeLantern;
     if (trappedHost && trappedHost.sprite.visible) {
+      const charging = this.releaseCinematic?.node === trappedHost && !this.releaseCinematic.bloomFired;
+      const chargeP = charging
+        ? clamp(this.releaseCinematic!.elapsed / this.releaseCinematic!.chargeEnd, 0, 1)
+        : 0;
+      const swirlMult = charging ? 1 + chargeP * 4.8 : 1;
+      const radX = charging ? lerp(4.2, 1.4, chargeP * chargeP) : 3.6;
+      const radY = charging ? lerp(4.6, 1.6, chargeP * chargeP) : 4.4;
       for (const orb of this.trappedOrbs) {
-        const ox = trappedHost.glassX + Math.sin(t * orb.speed + orb.phase) * 3.6;
-        const oy = trappedHost.glassY + Math.cos(t * orb.speed * 1.2 + orb.phase) * 4.4;
+        const ang = t * orb.speed * swirlMult + orb.phase;
+        const ox = trappedHost.glassX + Math.sin(ang) * radX;
+        const oy = trappedHost.glassY + Math.cos(ang * 1.2) * radY;
         const spec = TIER_SPECS[orb.tier];
-        glowIdx = this.placeGlow(glowIdx, ox, oy, 5.5, spec.coreColor, 0.9);
+        glowIdx = this.placeGlow(glowIdx, ox, oy, charging ? 6.5 + chargeP * 2.5 : 5.5, spec.coreColor, 0.92);
       }
     }
 
@@ -1082,12 +1580,34 @@ export class FireflyMinigame {
       glowIdx = this.placeGlow(glowIdx, zx, zy, 7, z.coreColor, 0.95);
     }
 
-    // 6. Render released fireflies dispersing across the meadow
+    // 6. Render released fireflies with luminous comet trails & twinkling canopy hover
     for (const r of this.released) {
       const spec = TIER_SPECS[r.tier];
-      const fade = clamp(r.life / 0.9, 0, 1);
-      glowIdx = this.placeGlow(glowIdx, r.x, r.y, 20, spec.haloColor, 0.55 * fade);
-      glowIdx = this.placeGlow(glowIdx, r.x, r.y, 7.5, spec.coreColor, 0.85 * fade);
+      const fadeIn = clamp(r.age / 0.14, 0, 1);
+      const fadeOut = clamp(r.life / 0.95, 0, 1);
+      const fade = Math.min(fadeIn, fadeOut);
+      const twinkle =
+        r.age > r.launchDuration
+          ? 0.65 + 0.35 * Math.sin(t * 4.6 + r.phase * 2.1)
+          : 0.9 + 0.1 * Math.sin(t * 10 + r.phase);
+
+      // Draw tapered glowing ribbon trail during launch & early hover
+      for (let ti = 0; ti < r.trail.length; ti++) {
+        const pt = r.trail[ti];
+        const frac = (ti + 1) / (r.trail.length + 1);
+        glowIdx = this.placeGlow(
+          glowIdx,
+          pt.x,
+          pt.y,
+          3.2 + frac * 7.5,
+          spec.haloColor,
+          0.32 * frac * fade
+        );
+      }
+
+      const haloR = r.tier === 'blue' ? 26 : r.tier === 'amber' ? 23 : 21;
+      glowIdx = this.placeGlow(glowIdx, r.x, r.y, haloR, spec.haloColor, 0.62 * fade * twinkle);
+      glowIdx = this.placeGlow(glowIdx, r.x, r.y, 8.5, spec.coreColor, 0.92 * fade * twinkle);
 
       if (this.fireflyFrames.length > 0) {
         let sp = this.bugSprites[spriteIdx];
@@ -1098,15 +1618,15 @@ export class FireflyMinigame {
           this.bugSprites.push(sp);
         }
         spriteIdx++;
-        const frameIdx = Math.floor((t * 16 + r.phase * 3) % this.fireflyFrames.length);
+        const frameIdx = Math.floor((t * 18 + r.phase * 3) % this.fireflyFrames.length);
         sp.texture = this.fireflyFrames[frameIdx];
         sp.visible = true;
         sp.tint = spec.spriteTint;
         const dir = r.vx > 0 ? -1 : 1;
         sp.position.set(r.x, r.y);
-        sp.scale.set(spec.scale * dir, spec.scale);
-        sp.rotation = 0;
-        sp.alpha = fade;
+        sp.scale.set(spec.scale * 1.06 * dir, spec.scale * 1.06);
+        sp.rotation = clamp(r.vy / 85, -0.35, 0.35) * dir;
+        sp.alpha = clamp(fade * (0.7 + 0.3 * twinkle), 0, 1);
       }
     }
 

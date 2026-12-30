@@ -1069,6 +1069,38 @@ html, body {
   white-space: nowrap;
 }
 
+.cinematic-bars {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 15;
+  overflow: hidden;
+}
+
+.cinematic-bars.is-hidden {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.cinematic-bars__bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: clamp(22px, 4.4vh, 36px);
+  background: rgba(18, 22, 16, 0.92);
+  will-change: transform;
+}
+
+.cinematic-bars__bar--top {
+  top: 0;
+  box-shadow: 0 10px 24px rgba(14, 18, 12, 0.45);
+}
+
+.cinematic-bars__bar--bottom {
+  bottom: 0;
+  box-shadow: 0 -10px 24px rgba(14, 18, 12, 0.45);
+}
+
 @media (pointer: coarse), (max-width: 680px), (max-height: 520px) {
   .firefly-hud__stack {
     top: calc(14px + env(safe-area-inset-top, 0px));

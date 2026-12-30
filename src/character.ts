@@ -255,6 +255,59 @@ export class Character {
     this.applyPose(t);
   }
 
+  /**
+   * Holds the character gently breathing while watching a scenic event
+   * (such as releasing fireflies at a lantern) without triggering movement or emotes.
+   */
+  updateWatching(
+    dt: number,
+    t: number,
+    input: Input,
+    targetX: number,
+    targetY: number,
+    audio?: CharacterAudioHooks
+  ): void {
+    const k = input.keys;
+    this.prevWaveKey = k.has('e');
+    this.prevSitKey = k.has('c');
+    this.prevHopKey = k.has(' ');
+    this.lastStepIndex = -1;
+    this.waveTimer = 0;
+    this.state = 'idle';
+    this.vx = 0;
+    this.vy = 0;
+
+    const dx = targetX - this.x;
+    const dy = targetY - this.y;
+    const fx = Math.abs(dx) < 8 ? 0 : Math.sign(dx);
+    const fy = Math.abs(dy) < 8 ? 0 : Math.sign(dy);
+    if (fx !== 0 || fy !== 0) {
+      this.updateFacing(fx, fy);
+    }
+
+    if (this.hopTimer >= 0) {
+      this.hopTimer += dt;
+      if (this.hopTimer >= HOP_DURATION) {
+        this.hopTimer = -1;
+        this.hopZ = 0;
+        this.landSquash = 1;
+        audio?.onHopLand?.(this.x, this.y);
+      } else {
+        const u = this.hopTimer / HOP_DURATION;
+        this.hopZ = Math.sin(u * Math.PI) * HOP_HEIGHT;
+      }
+    }
+
+    if (this.landSquash > 0) {
+      this.landSquash = Math.max(0, this.landSquash - dt * 5.5);
+    }
+    if (this.boopBounce > 0) {
+      this.boopBounce = Math.max(0, this.boopBounce - dt * 3.8);
+    }
+
+    this.applyPose(t);
+  }
+
   /** Updates the character's seated rowing/steering pose while aboard the boat. */
   updateInBoat(
     seatX: number,

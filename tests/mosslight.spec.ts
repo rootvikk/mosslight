@@ -75,7 +75,7 @@ interface GameDebugHandle {
     getVolume: (bus: 'master' | 'music' | 'ambience' | 'sfx') => number;
   };
   fireflyMinigame: {
-    state: 'idle' | 'active' | 'needs_release';
+    state: 'idle' | 'active' | 'needs_release' | 'releasing';
     score: number;
     bestScore: number;
     caughtCount: number;
@@ -949,13 +949,24 @@ test.describe('Mosslight browser suite', () => {
     await walkToward(async () => lantern, 48);
     await expect(lanternPrompt).toContainText('Release Fireflies');
 
-    // 5. Press E at the lantern to release caught fireflies; bestScore is preserved
+    // 5. Press E at the lantern to trigger cinematic release; bestScore is preserved
     await page.keyboard.press('e');
     await expect
       .poll(async () =>
         page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
       )
+      .toBe('releasing');
+    await expect(page.locator('.cinematic-bars')).not.toHaveClass(/is-hidden/);
+    await expect(fireflyHud).toHaveClass(/is-hidden/);
+
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state),
+        { timeout: 6500 }
+      )
       .toBe('idle');
+    await expect(page.locator('.cinematic-bars')).toHaveClass(/is-hidden/);
 
     const afterRelease = await page.evaluate(
       () => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!
@@ -1126,6 +1137,14 @@ test.describe('Mosslight browser suite', () => {
 
     await expect(lanternPrompt).toContainText('Release Fireflies');
     await page.keyboard.press('e');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)
+      )
+      .toBe('releasing');
+    await page.evaluate(() => {
+      (window as unknown as { __game: GameDebugHandle }).__game.advanceFireflyTimer(5);
+    });
     await expect
       .poll(async () =>
         page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.fireflyMinigame!.state)

@@ -663,3 +663,44 @@ export class FireflyHud {
     this.root.setAttribute('aria-hidden', String(!show));
   }
 }
+
+/**
+ * Subtle translucent top & bottom cinema bars displayed during the firefly release
+ * sequence to frame the lantern and meadow sky.
+ */
+export class CinematicBars {
+  private readonly root: HTMLDivElement;
+  private readonly topBar: HTMLDivElement;
+  private readonly bottomBar: HTMLDivElement;
+  private lastAmount = -1;
+
+  constructor(parent: HTMLElement = document.body) {
+    this.root = document.createElement('div');
+    this.root.className = 'cinematic-bars is-hidden';
+    this.root.setAttribute('aria-hidden', 'true');
+
+    this.topBar = document.createElement('div');
+    this.topBar.className = 'cinematic-bars__bar cinematic-bars__bar--top';
+
+    this.bottomBar = document.createElement('div');
+    this.bottomBar.className = 'cinematic-bars__bar cinematic-bars__bar--bottom';
+
+    this.root.append(this.topBar, this.bottomBar);
+    parent.appendChild(this.root);
+  }
+
+  setAmount(amount: number): void {
+    const clamped = Math.max(0, Math.min(1, amount));
+    if (Math.abs(clamped - this.lastAmount) < 0.005) return;
+    this.lastAmount = clamped;
+
+    const active = clamped > 0.005;
+    this.root.classList.toggle('is-hidden', !active);
+    if (!active) return;
+
+    const yPct = (1 - clamped) * 100;
+    this.topBar.style.transform = `translateY(${(-yPct).toFixed(2)}%)`;
+    this.bottomBar.style.transform = `translateY(${yPct.toFixed(2)}%)`;
+    this.root.style.opacity = clamped.toFixed(3);
+  }
+}

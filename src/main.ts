@@ -29,6 +29,7 @@ import { FireflyMinigame } from './fireflyMinigame.ts';
 import { TimeCycle, type TimeLighting } from './timecycle.ts';
 import {
   BoatPromptButton,
+  CinematicBars,
   FireflyHud,
   LanternPromptButton,
   SettingsHudButton,
@@ -334,6 +335,8 @@ async function boot(): Promise<void> {
   const fireflyHud = new FireflyHud();
   fireflyHud.setVisible(false);
 
+  const cinematicBars = new CinematicBars();
+
   const touchControls = new TouchControls({
     onMove: (x, y) => input.setVirtualMove(x, y),
     onAction: (key, down) => input.setVirtualKey(key, down),
@@ -345,6 +348,7 @@ async function boot(): Promise<void> {
     mode = 'paused';
     input.setEnabled(false);
     setHudVisible(false);
+    cinematicBars.setAmount(0);
     touchControls.setVisible(false);
     settingsMenu.hide();
     pauseMenu.show();
@@ -429,6 +433,7 @@ async function boot(): Promise<void> {
       pauseMenu.hide();
       settingsMenu.hide();
       setHudVisible(false);
+      cinematicBars.setAmount(0);
       touchControls.setVisible(false);
       input.setEnabled(false);
       menu.show();
@@ -474,6 +479,10 @@ async function boot(): Promise<void> {
 
     if (mode !== 'playing') return;
     const k = e.key.toLowerCase();
+    if (fireflyMinigame?.getReleaseDirective() && (k === 'e' || k === ' ')) {
+      fireflyMinigame.skipReleaseCinematic();
+      return;
+    }
     if (k === 't') {
       advanceTimePhase();
     } else if (k === 'p') {
@@ -688,7 +697,8 @@ fireflyMinigame = new FireflyMinigame(
     onStart: () => audio.playMinigameCueSfx('start'),
     onCatch: (tier) => audio.playFireflyCatchSfx(tier),
     onEnd: () => audio.playMinigameCueSfx('end'),
-    onRelease: () => audio.playFireflyReleaseSfx(),
+    onReleaseStart: () => audio.playFireflyReleaseChargeSfx(),
+    onRelease: (count, hasRare, newBest) => audio.playFireflyReleaseSfx(count, hasRare, newBest),
   }
 );
 
@@ -1471,6 +1481,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
 
   let booted = false;
   let lastOverlayRenderAt = 0;
+  let wasReleaseActive = false;
 
   app.ticker.add((ticker) => {
     const dt = Math.min(0.05, ticker.deltaMS / 1000);
@@ -1482,10 +1493,23 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       lastOverlayRenderAt = t;
     }
 
+    const releaseDirBefore = fireflyMinigame?.getReleaseDirective() ?? null;
+
     if (mode === 'playing') {
       timeCycle.update(dt);
       if (getActiveBoat() === null) {
-        character.update(dt, t, input, world, characterAudio);
+        if (releaseDirBefore) {
+          character.updateWatching(
+            dt,
+            t,
+            input,
+            releaseDirBefore.lanternX,
+            releaseDirBefore.lanternY,
+            characterAudio
+          );
+        } else {
+          character.update(dt, t, input, world, characterAudio);
+        }
       }
       const viewBounds = cam.bounds();
       const boatHooks = {
@@ -1493,7 +1517,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
         onDisturbFish: (x: number, y: number, rad: number) => waterLife.disturbFishNear(x, y, t, rad),
         onRowStroke: () => audio.playWaterPlink(),
       };
-      const boardAllowed = getActiveBoat() === null;
+      const boardAllowed = getActiveBoat() === null && !releaseDirBefore;
       for (const boatItem of boats) {
         const inView =
           boatItem.x >= viewBounds.left - 140 &&
@@ -1502,11 +1526,6 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
           boatItem.y <= viewBounds.bottom + 140;
         boatItem.update(dt, t, input, world, character, boatHooks, boats, inView, boardAllowed);
       }
-    }
-    const activeBoat = getActiveBoat();
-    const shouldShowHud = mode === 'playing' && (activeBoat !== null || character.state !== 'sit');
-    if (shouldShowHud !== hudVisible) {
-      setHudVisible(shouldShowHud);
     }
 
     const lighting = timeCycle.sample();
@@ -1517,6 +1536,22 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     fireflyHud.setPhase(lighting.phase);
 
     fireflyMinigame?.update(dt, t, cam.bounds(), lighting, character.x, character.y);
+
+    const releaseDir = fireflyMinigame?.getReleaseDirective() ?? null;
+    const releaseActive = mode === 'playing' && releaseDir !== null;
+    if (releaseActive !== wasReleaseActive) {
+      wasReleaseActive = releaseActive;
+      if (mode === 'playing') {
+        touchControls.setVisible(!releaseActive);
+      }
+    }
+    cinematicBars.setAmount(releaseActive ? releaseDir.letterbox : 0);
+
+    const activeBoat = getActiveBoat();
+    const shouldShowHud = mode === 'playing' && !releaseActive && (activeBoat !== null || character.state !== 'sit');
+    if (shouldShowHud !== hudVisible) {
+      setHudVisible(shouldShowHud);
+    }
 
     if (shouldShowHud) {
       const boardableBoat = activeBoat ? null : findNearestBoardableBoat();
@@ -1540,7 +1575,11 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       }
     }
 
-    const sitting = mode !== 'menu' && activeBoat === null && character.state === 'sit';
+    const sitting =
+      mode !== 'menu' &&
+      !releaseActive &&
+      activeBoat === null &&
+      character.state === 'sit';
     touchControls.setSitting(sitting);
     const riverSample = nearestRiverSample(character.x, character.y);
     let scenicBiasX = 0;
@@ -1561,11 +1600,20 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       y: character.y - 30,
       moving:
         mode === 'playing' &&
+        !releaseActive &&
         (character.state === 'walk' ||
           (activeBoat !== null && (activeBoat.steering || Math.hypot(activeBoat.vx, activeBoat.vy) > 15))),
       sitting,
       scenicBiasX,
       scenicBiasY,
+      cinematic: releaseActive
+        ? {
+            x: releaseDir.x,
+            y: releaseDir.y,
+            zoom: releaseDir.zoom,
+            blend: releaseDir.blend,
+          }
+        : null,
     });
 
     const sitFocus: MoteFocus = {
@@ -1575,7 +1623,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       chillFactor: cam.chillFactor,
     };
 
-    postFilter.setTimeLighting(lighting, cam.chillFactor);
+    postFilter.setTimeLighting(lighting, cam.chillFactor, releaseActive ? releaseDir.glow : 0);
     const gust = sampleGust(character.x, character.y, t);
     audio.update(dt, {
       lighting,
@@ -1590,7 +1638,11 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     if (mode === 'playing') {
       const tap = input.consumeTap();
       if (tap) {
-        handleWorldTap(tap, t, lighting);
+        if (releaseActive) {
+          fireflyMinigame?.skipReleaseCinematic();
+        } else {
+          handleWorldTap(tap, t, lighting);
+        }
       }
     }
 

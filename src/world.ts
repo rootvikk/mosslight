@@ -1171,10 +1171,31 @@ export function sampleFlotsam(world: World, rng: Rng, count = 64): Flotsam[] {
   return out;
 }
 
+interface SolidFootprint {
+  rx: number;
+  ry: number;
+  cyOffset: number;
+}
+
 const SOLID_RADIUS: Partial<Record<PropType, number>> = {
   tree: 16,
   stone: 22,
   stump: 15,
+};
+
+// Per-variant elliptical footprints anchored at prop bottom-center (mirrored variants wrap via %)
+const VARIANT_COLLIDERS: Partial<Record<PropType, readonly SolidFootprint[]>> = {
+  tree: [
+    { rx: 24, ry: 12, cyOffset: -10 }, // tree-type1 (130x156)
+    { rx: 22, ry: 11, cyOffset: -10 }, // tree-type2 (126x143)
+    { rx: 26, ry: 13, cyOffset: -10 }, // tree-type3 (143x168)
+    { rx: 26, ry: 13, cyOffset: -10 }, // tree-type4 (154x167)
+  ],
+  stone: [
+    { rx: 52, ry: 18, cyOffset: -8 }, // stone1 (104x77)
+    { rx: 44, ry: 16, cyOffset: -7 }, // stone2 (86x61)
+    { rx: 65, ry: 22, cyOffset: -11 }, // stone3 (130x113)
+  ],
 };
 
 export function isWalkable(world: World, x: number, y: number): boolean {
@@ -1193,8 +1214,19 @@ export function isWalkable(world: World, x: number, y: number): boolean {
     return false;
   }
 
-  const candidates = world.solidGrid ? world.solidGrid.queryRadius(x, y, 72) : world.props;
+  const candidates = world.solidGrid ? world.solidGrid.queryRadius(x, y, 96) : world.props;
   for (const p of candidates) {
+    const variants = VARIANT_COLLIDERS[p.type];
+    if (variants) {
+      const c = variants[p.variant % variants.length];
+      const rx = c.rx * p.scale;
+      const ry = c.ry * p.scale;
+      const cy = p.y + c.cyOffset * p.scale;
+      const nx = (x - p.x) / rx;
+      const ny = (y - cy) / ry;
+      if (nx * nx + ny * ny < 1) return false;
+      continue;
+    }
     const baseR = SOLID_RADIUS[p.type];
     if (!baseR) continue;
     const rad = baseR * p.scale;
