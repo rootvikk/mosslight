@@ -203,6 +203,7 @@ interface FloatingPopup {
   vy: number;
   fadeIn?: number;
   popScale?: boolean;
+  minYOffset?: number;
 }
 
 interface TrappedOrb {
@@ -444,6 +445,8 @@ export class FireflyMinigame {
   private nextBugId = 1;
   private respawnCooldown = 0;
   private hintPulse = 0;
+  private lastViewH = 720;
+  private lastBounds: Bounds = { left: 0, right: 1280, top: 0, bottom: 720 };
 
   constructor(
     world: World,
@@ -644,8 +647,13 @@ export class FireflyMinigame {
     bounds: Bounds,
     lighting: TimeLighting,
     charX: number,
-    charY: number
+    charY: number,
+    viewH?: number
   ): void {
+    this.lastBounds = bounds;
+    if (viewH && viewH > 0) {
+      this.lastViewH = viewH;
+    }
     const nearest = this.findNearestNode(charX, charY);
     this.nearestLantern = nearest.node;
     this.nearLantern = nearest.dist <= LANTERN_INTERACT_RADIUS;
@@ -685,6 +693,15 @@ export class FireflyMinigame {
     this.render(t, bounds, lighting, charX, charY);
   }
 
+  private getViewportMetrics(): { heightFrac: number; safeTopY: number } {
+    const heightFrac = clamp((this.lastViewH - 320) / 340, 0, 1);
+    const barCssPx = clamp(this.lastViewH * 0.036, 14, 34);
+    const worldH = Math.max(1, this.lastBounds.bottom - this.lastBounds.top);
+    const barWorldPx = (barCssPx / Math.max(1, this.lastViewH)) * worldH;
+    const safeTopY = this.lastBounds.top + barWorldPx + 22;
+    return { heightFrac, safeTopY };
+  }
+
   /**
    * Returns active camera & post-process directives while the cinematic firefly
    * release is playing, or null when inactive.
@@ -694,6 +711,10 @@ export class FireflyMinigame {
     if (!c) return null;
 
     const { node, elapsed, chargeEnd, bloomEnd, canopyEnd, duration } = c;
+    const { heightFrac } = this.getViewportMetrics();
+    const wideZoom = lerp(1.3, 1.36, heightFrac);
+    const canopyCamOffset = lerp(52, 104, heightFrac);
+    const driftCam = lerp(4, 14, heightFrac);
     const gx = node.glassX;
     const gy = node.glassY;
 
@@ -708,25 +729,25 @@ export class FireflyMinigame {
       const s = smoothstep(0, 1, u);
       blend = smoothstep(0, Math.min(0.32, chargeEnd * 0.55), elapsed);
       x = gx - 4;
-      y = lerp(gy - 8, gy - 22, s);
+      y = lerp(gy - 8, gy - 20, s);
       zoom = lerp(1.66, 1.94, s);
       glow = s;
     } else if (elapsed < bloomEnd) {
       const u = clamp((elapsed - chargeEnd) / Math.max(0.01, bloomEnd - chargeEnd), 0, 1);
       const s = smoothstep(0, 1, u);
-      y = lerp(gy - 22, gy - 104, s);
-      zoom = lerp(1.94, 1.36, s);
+      y = lerp(gy - 20, gy - canopyCamOffset, s);
+      zoom = lerp(1.94, wideZoom, s);
       glow = lerp(1.0, 0.72, s);
     } else if (elapsed < canopyEnd) {
       const u = clamp((elapsed - bloomEnd) / Math.max(0.01, canopyEnd - bloomEnd), 0, 1);
-      y = gy - 104 - u * 14;
-      zoom = 1.36;
+      y = gy - canopyCamOffset - u * driftCam;
+      zoom = wideZoom;
       glow = lerp(0.72, 0.25, u);
     } else {
       const u = clamp((elapsed - canopyEnd) / Math.max(0.01, duration - canopyEnd), 0, 1);
       blend = 1 - smoothstep(0, 1, u);
-      y = gy - 118;
-      zoom = 1.36;
+      y = gy - canopyCamOffset - driftCam;
+      zoom = wideZoom;
       glow = lerp(0.25, 0, u);
     }
 
@@ -930,7 +951,8 @@ export class FireflyMinigame {
       c.elapsed >= c.chargeEnd + 0.34
     ) {
       c.crownFired = true;
-      const cy = c.node.glassY - 102;
+      const { heightFrac } = this.getViewportMetrics();
+      const cy = c.node.glassY - lerp(62, 102, heightFrac);
       this.shockwaves.push({
         x: c.node.glassX,
         y: cy,
@@ -978,6 +1000,9 @@ export class FireflyMinigame {
     const total = c.tiers.length;
     const strands = 3;
 
+    const { heightFrac } = this.getViewportMetrics();
+    const riseScale = lerp(0.42, 1.0, heightFrac);
+
     for (let i = 0; i < total; i++) {
       const tier = c.tiers[i % c.tiers.length];
       const strand = i % strands;
@@ -989,13 +1014,13 @@ export class FireflyMinigame {
 
       // Tier height bias: blue rare fireflies soar highest, amber mid, gold warm canopy
       const tierHeightBonus = tier === 'blue' ? 40 : tier === 'amber' ? 20 : 0;
-      const targetRise = this.rng.range(78, 182) + tierHeightBonus + strandFrac * 22;
+      const targetRise = (this.rng.range(78, 182) + tierHeightBonus + strandFrac * 22) * riseScale;
       const targetRadius = this.rng.range(56, 188) + (tier === 'blue' ? 22 : 0);
 
       const canopyAng = strandAngle + angularDir * 1.45 + this.rng.range(-0.55, 0.55);
       const canopyRad = this.rng.range(48, 215);
       const hoverX = Math.cos(canopyAng) * canopyRad;
-      const hoverY = -(targetRise + Math.sin(canopyAng) * 28);
+      const hoverY = -(targetRise + Math.sin(canopyAng) * 28 * riseScale);
 
       const launchDuration = this.rng.range(0.75, 1.25) + strandFrac * 0.22;
       const hoverHold = this.rng.range(1.15, 1.95);
@@ -1075,23 +1100,27 @@ export class FireflyMinigame {
 
   private spawnReleaseBanner(c: ReleaseCinematic): void {
     c.bannerSpawned = true;
+    const { heightFrac, safeTopY } = this.getViewportMetrics();
     const gx = c.node.glassX;
-    const gy = c.node.glassY - 242;
+    const desiredY = c.node.glassY - lerp(156, 242, heightFrac);
+    const gy = Math.max(desiredY, safeTopY + 4);
     const noun = c.count === 1 ? 'Firefly' : 'Fireflies';
     this.spawnPopup(gx, gy, `Released ${c.count} ${noun}!`, 0xfff4b8, {
       fontSize: 18,
       maxLife: 2.1,
-      vy: -8,
+      vy: -6,
       fadeIn: 0.25,
       popScale: true,
+      minYOffset: 0,
     });
     if (c.newBest && c.score > 0) {
-      this.spawnPopup(gx, gy + 24, `★ New Best · ${c.score} ★`, 0x9ef5ff, {
+      this.spawnPopup(gx, gy + 23, `★ New Best · ${c.score} ★`, 0x9ef5ff, {
         fontSize: 14,
         maxLife: 2.1,
-        vy: -8,
+        vy: -6,
         fadeIn: 0.35,
         popScale: true,
+        minYOffset: 23,
       });
     }
   }
@@ -1195,6 +1224,7 @@ export class FireflyMinigame {
       vy?: number;
       fadeIn?: number;
       popScale?: boolean;
+      minYOffset?: number;
     }
   ): void {
     const maxLife = opts?.maxLife ?? 0.85;
@@ -1221,6 +1251,7 @@ export class FireflyMinigame {
       vy: opts?.vy ?? -34,
       fadeIn: opts?.fadeIn,
       popScale: opts?.popScale,
+      minYOffset: opts?.minYOffset,
     });
   }
 
@@ -1329,6 +1360,7 @@ export class FireflyMinigame {
       }
     }
 
+    const { safeTopY } = this.getViewportMetrics();
     for (let i = this.popups.length - 1; i >= 0; i--) {
       const p = this.popups[i];
       p.life -= dt;
@@ -1340,6 +1372,12 @@ export class FireflyMinigame {
       }
       p.text.y += p.vy * dt;
       p.vy *= Math.exp(-dt * 2.2);
+      if (p.popScale) {
+        const minY = safeTopY + (p.minYOffset ?? 0);
+        if (p.text.y < minY) {
+          p.text.y = minY;
+        }
+      }
       const elapsed = p.maxLife - p.life;
       const inAlpha = p.fadeIn ? clamp(elapsed / p.fadeIn, 0, 1) : 1;
       const outAlpha = clamp(p.life / 0.45, 0, 1);

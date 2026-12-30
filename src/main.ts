@@ -1535,7 +1535,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     lanternPrompt.setPhase(lighting.phase);
     fireflyHud.setPhase(lighting.phase);
 
-    fireflyMinigame?.update(dt, t, cam.bounds(), lighting, character.x, character.y);
+    fireflyMinigame?.update(dt, t, cam.bounds(), lighting, character.x, character.y, lastViewH);
 
     const releaseDir = fireflyMinigame?.getReleaseDirective() ?? null;
     const releaseActive = mode === 'playing' && releaseDir !== null;
@@ -1706,7 +1706,15 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     advanceFireflyTimer(seconds: number) {
       if (!fireflyMinigame || seconds <= 0) return;
       const lightingNow = timeCycle.sample();
-      fireflyMinigame.update(seconds, performance.now() / 1000, cam.bounds(), lightingNow, character.x, character.y);
+      fireflyMinigame.update(
+        seconds,
+        performance.now() / 1000,
+        cam.bounds(),
+        lightingNow,
+        character.x,
+        character.y,
+        lastViewH
+      );
     },
   };
 }
