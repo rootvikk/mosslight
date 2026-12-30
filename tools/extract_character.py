@@ -1,4 +1,4 @@
-"""Slice assets/main-character/character-sheet.png into aligned 2x game frames.
+"""Slice assets/characters/main-character/character-sheet.png into aligned 2x game frames.
 
 The character sheet is a 2x4 grid of transparent RGBA poses:
   Row 0: idle-front, idle-front-3q, idle-side, idle-back
@@ -12,7 +12,7 @@ jitter.
     python tools/extract_character.py
 
 Requires: pillow, numpy.
-Outputs: assets/main-character/frames/*.png
+Outputs: assets/characters/main-character/frames/*.png
 """
 
 from pathlib import Path
@@ -22,8 +22,8 @@ from PIL import Image
 from clean_character_shadows import strip_baked_shadow
 
 ROOT = Path(__file__).resolve().parent.parent
-SHEET_PATH = ROOT / "assets" / "main-character" / "character-sheet.png"
-OUT_DIR = ROOT / "assets" / "main-character" / "frames"
+SHEET_PATH = ROOT / "assets" / "characters" / "main-character" / "character-sheet.png"
+OUT_DIR = ROOT / "assets" / "characters" / "main-character" / "frames"
 
 FRAME_NAMES = [
     ["idle-front", "idle-front-3q", "idle-side", "idle-back"],

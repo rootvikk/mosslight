@@ -113,7 +113,7 @@ interface ImportedSpec {
 }
 
 const spriteUrl = (stem: string): string =>
-  new URL(`../assets/${stem}-sprite.png`, import.meta.url).href;
+  new URL(`../assets/sprites/${stem}-sprite.png`, import.meta.url).href;
 
 const IMPORTED_SPRITES: Record<
   'tree' | 'bush' | 'plant' | 'stone' | 'mushroom' | 'stump',

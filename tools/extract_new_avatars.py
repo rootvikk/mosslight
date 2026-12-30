@@ -3,9 +3,9 @@
 Reads the generated portraits and 2x4 sprite sheets from the artifact
 directory, removes the white background cleanly via edge flood-fill + soft
 anti-aliased matting (preserving interior cream/white markings), and saves:
-  assets/avatars/<id>/portrait.png
-  assets/avatars/<id>/character-sheet.png
-  assets/avatars/<id>/frames/*.png (140x220, logical 70x110)
+  assets/characters/avatars/<id>/portrait.png
+  assets/characters/avatars/<id>/character-sheet.png
+  assets/characters/avatars/<id>/frames/*.png (140x220, logical 70x110)
 
 Usage:
     python tools/extract_new_avatars.py
@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT_DIR = Path(
     r"C:\Users\Viraj\.gemini\antigravity-cli\brain\c2fe4dfc-7da8-41da-9d17-3ca0af0dce76"
 )
-AVATARS_DIR = ROOT / "assets" / "avatars"
+AVATARS_DIR = ROOT / "assets" / "characters" / "avatars"
 
 AVATAR_SOURCES = {
     "red-panda": {

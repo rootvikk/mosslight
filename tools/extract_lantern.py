@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sprite_common import ASSETS, SHADOW_ALPHA, SHADOW_COLOR, soft_alpha  # noqa: E402
+from sprite_common import RAW_ASSETS, SHADOW_ALPHA, SHADOW_COLOR, SPRITES_DIR, soft_alpha  # noqa: E402
 
 TARGET_MAX_W = 156
 TARGET_MAX_H = 200
@@ -27,7 +27,7 @@ PAD_BOTTOM = 14
 
 
 def extract_lantern() -> tuple[int, int, float, float]:
-    raw_png = ASSETS / "lantern.png"
+    raw_png = RAW_ASSETS / "lantern.png"
     rgb = np.array(Image.open(raw_png).convert("RGB")).astype(np.float32)
     r, g, _ = rgb[..., 0], rgb[..., 1], rgb[..., 2]
     lum = 0.299 * r + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
@@ -147,7 +147,7 @@ def extract_lantern() -> tuple[int, int, float, float]:
     fg_layer.paste(pil_fg, (ox, oy))
     out = Image.alpha_composite(out, fg_layer)
 
-    out.save(ASSETS / "lantern-sprite.png")
+    out.save(SPRITES_DIR / "lantern-sprite.png")
 
     glass_px = ox + (glass_rx - x0) * scale
     glass_py = oy + (glass_ry - y0) * scale

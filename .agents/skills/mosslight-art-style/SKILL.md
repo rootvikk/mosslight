@@ -21,10 +21,10 @@ against the simpler originals.
 Always pass the relevant original files as visual style references when
 invoking `image-generator`:
 
-- **Trees / wood:** `assets/tree-type1.png`, `assets/tree-type2.png`, `assets/tree-type3.png`
-- **Bushes / foliage:** `assets/bush1.png`, `assets/bush2.png`, `assets/bush3.png`, `assets/bush4.png`
-- **Stones / rocks:** `assets/stone1.png`, `assets/stone2.png`
-- **Small plants:** `assets/plant1.png`, `assets/plant2.png`, `assets/plant3.png`, `assets/plant4.png`, `assets/plant5.png`
+- **Trees / wood:** `assets/raw/tree-type1.png`, `assets/raw/tree-type2.png`, `assets/raw/tree-type3.png`
+- **Bushes / foliage:** `assets/raw/bush1.png`, `assets/raw/bush2.png`, `assets/raw/bush3.png`, `assets/raw/bush4.png`
+- **Stones / rocks:** `assets/raw/stone1.png`, `assets/raw/stone2.png`
+- **Small plants:** `assets/raw/plant1.png`, `assets/raw/plant2.png`, `assets/raw/plant3.png`, `assets/raw/plant4.png`, `assets/raw/plant5.png`
 
 ## 2. Core Visual Rules (Non-Negotiable)
 
@@ -72,9 +72,9 @@ CRITICAL STYLE & DETAIL RULES:
 
 1. **Inspect visually first:** Read the generated image with `read_file` and compare it side-by-side with the original assets (`tree-type1..3`, `stone1..2`, etc.). Reject and regenerate if outlines are too thin or interior detail is too busy.
 2. **Save raw PNG & extract sprite:**
-   - Save the approved image to `assets/<name>.png`.
-   - Extract `assets/<name>-sprite.png` at 2× resolution with transparent background and soft olive ground shadow (using `tools/extract_region_props.py` or `tools/sprite_common.py`).
-   - Inspect `assets/<name>-sprite.png` with `read_file` to verify clean edges and enclosed gaps (e.g., between branches or bridge rails).
+   - Save the approved image to `assets/raw/<name>.png`.
+   - Extract `assets/sprites/<name>-sprite.png` at 2× resolution with transparent background and soft olive ground shadow (using `tools/extract_region_props.py` or `tools/sprite_common.py`).
+   - Inspect `assets/sprites/<name>-sprite.png` with `read_file` to verify clean edges and enclosed gaps (e.g., between branches or bridge rails).
 3. **Update `src/sprites.ts` & verify build:**
    - Update the logical `w` and `h` (`pixel_w / 2`, `pixel_h / 2`) for both `flip: false` and `flip: true` entries in `IMPORTED_SPRITES` inside `src/sprites.ts`.
    - Run `npm run build` (`tsc --noEmit && vite build`) to confirm no TypeScript or bundling errors.

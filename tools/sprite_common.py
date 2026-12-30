@@ -14,13 +14,16 @@ from scipy import ndimage
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
+RAW_ASSETS = ASSETS / "raw"
+SPRITES_DIR = ASSETS / "sprites"
+CHARACTERS_DIR = ASSETS / "characters"
 
 SHADOW_COLOR = (78, 88, 28)  # dark olive, matches the shadows baked under the trees
 SHADOW_ALPHA = 0.46
 
 
 def load_crop(name):
-    return np.array(Image.open(ASSETS / f"{name}.png").convert("RGB")).astype(np.float32)
+    return np.array(Image.open(RAW_ASSETS / f"{name}.png").convert("RGB")).astype(np.float32)
 
 
 def largest(mask):
@@ -96,7 +99,7 @@ def shadow_layer(w, h, blobs, factor, top, left):
 def export_sprite(rgb, mask, out_name, base, blobs, pad_top=4, pad_side=7, pad_bottom=9,
                   factor=2, shadow_color=SHADOW_COLOR, shadow_alpha=SHADOW_ALPHA):
     """Crop the masked art into a symmetric sprite box around `base`, composite
-    its ground shadow, and write assets/<out_name>. Returns (logical_w, logical_h)."""
+    its ground shadow, and write assets/sprites/<out_name>. Returns (logical_w, logical_h)."""
     alpha = soft_alpha(mask)
     ys, xs = np.where(mask)
     x0, x1, y0 = xs.min(), xs.max(), ys.min()
@@ -134,5 +137,5 @@ def export_sprite(rgb, mask, out_name, base, blobs, pad_top=4, pad_side=7, pad_b
     sh_col = Image.new("RGBA", (W, H), shadow_color + (0,))
     sh_col.putalpha(sh.point(lambda v: int(v * shadow_alpha)))
     out = Image.alpha_composite(sh_col, art)
-    out.save(ASSETS / out_name)
+    out.save(SPRITES_DIR / out_name)
     return w, h

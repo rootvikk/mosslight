@@ -344,6 +344,7 @@ export class FireflyMinigame {
 
   // World-space display objects
   private readonly nodes: LanternNode[] = [];
+  private readonly lanternRingGraphics: Graphics;
   private readonly ringGraphics: Graphics;
   private readonly glowLayer = new Container();
   private readonly bugSpriteLayer = new Container();
@@ -389,6 +390,10 @@ export class FireflyMinigame {
     this.hooks = hooks;
     this.lanterns = findLanternSpots(world);
     this.world.lanterns = this.lanterns;
+
+    // Ground ring placed in propsContainer so the lantern base occludes the back arc
+    this.lanternRingGraphics = new Graphics();
+    propsContainer.addChild(this.lanternRingGraphics);
 
     // Luminous layers placed into nightGlowContainer (above PostProcessFilter)
     this.ringGraphics = new Graphics();
@@ -967,23 +972,29 @@ export class FireflyMinigame {
     }
 
     // 2. Interactive ground ring & catch-proximity target rings
+    this.lanternRingGraphics.clear();
     this.ringGraphics.clear();
     if (this.nearLantern && this.state !== 'active') {
       const ringAlpha =
         this.state === 'needs_release'
-          ? 0.45 + 0.2 * Math.sin(t * 4)
+          ? 0.78 + 0.18 * Math.sin(t * 4)
           : isEveningOrNight(lighting.phase)
-            ? 0.36 + 0.14 * Math.sin(t * 3)
-            : 0.18 + 0.25 * this.hintPulse;
+            ? 0.7 + 0.18 * Math.sin(t * 3)
+            : 0.34 + 0.28 * this.hintPulse;
       const ringColor =
         this.state === 'needs_release'
-          ? 0xfff0a3
+          ? 0xfff9cc
           : isEveningOrNight(lighting.phase)
-            ? 0xffe27a
-            : 0xd8d2ba;
-      this.ringGraphics
-        .ellipse(this.nearestLantern.x, this.nearestLantern.y, 24, 10)
-        .stroke({ color: ringColor, width: 1.8, alpha: ringAlpha });
+            ? 0xfff5b0
+            : 0xf0e8ce;
+      const rx = 33;
+      const ry = 14;
+      const cx = this.nearestLantern.x - 1.5;
+      const cy = this.nearestLantern.y - 4;
+      this.lanternRingGraphics.zIndex = this.nearestLantern.y - 0.5;
+      this.lanternRingGraphics
+        .ellipse(cx, cy, rx, ry)
+        .stroke({ color: ringColor, width: 2.2, alpha: ringAlpha });
     }
 
     // Hide pooled sprites before rendering current frame

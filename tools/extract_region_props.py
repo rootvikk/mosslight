@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sprite_common import ASSETS, SHADOW_ALPHA, SHADOW_COLOR, soft_alpha  # noqa: E402
+from sprite_common import RAW_ASSETS, SHADOW_ALPHA, SHADOW_COLOR, SPRITES_DIR, soft_alpha  # noqa: E402
 
 BRAIN_DIR = Path(
     r"C:\Users\Viraj\.gemini\antigravity-cli\brain\c31455f5-efdb-4d07-a89a-08543d5ef89b"
@@ -39,7 +39,7 @@ SPECS = {
 
 
 def ensure_raw_png(name: str) -> Path:
-    raw_png = ASSETS / f"{name}.png"
+    raw_png = RAW_ASSETS / f"{name}.png"
     src_jpg = BRAIN_DIR / SOURCES[name]
     if src_jpg.exists():
         Image.open(src_jpg).convert("RGB").save(raw_png)
@@ -155,7 +155,7 @@ def extract_one(name: str) -> tuple[int, int]:
     fg_layer.paste(pil_fg, (ox, oy))
     out = Image.alpha_composite(out, fg_layer)
 
-    out_path = ASSETS / f"{name}-sprite.png"
+    out_path = SPRITES_DIR / f"{name}-sprite.png"
     out.save(out_path)
     return W // 2, H // 2
 

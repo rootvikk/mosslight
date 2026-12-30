@@ -19,7 +19,7 @@ import numpy as np
 from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sprite_common import ASSETS, export_sprite, largest, load_crop  # noqa: E402
+from sprite_common import export_sprite, largest, load_crop  # noqa: E402
 
 # Ground-contact centre (x, y) in crop pixels — the anchor of each sprite.
 BASES = {

@@ -68,12 +68,12 @@ npm run preview
 | `src/palette.ts` | the colour set, sampled by eye from the reference |
 | `src/types.ts` | shared TypeScript interfaces for world, river, bridges, paths, props, sparkles, flotsam, ripples, and motes |
 | `src/style.css` | styles for the canvas, main menu overlay, and time-capsule HUD |
-| `tools/extract_trees.py` | lifts `assets/tree-type{1,2,3}.png` into transparent 2× sprites |
-| `tools/extract_bushes.py` | lifts `assets/bush{1..4}.png` into transparent 2× sprites |
-| `tools/extract_plants.py` | lifts `assets/plant{1..5}.png` into transparent 2× sprites |
-| `tools/extract_stones.py` | lifts `assets/stone{1,2}.png` into transparent 2× sprites |
-| `tools/extract_region_props.py` | extracts `bridge`, `tree-type4`, `stone3`, and `mushroom1` into transparent 2× sprites |
-| `tools/extract_character.py` | slices `assets/main-character/character-sheet.png` into aligned 140×220 (2×) frames in `assets/main-character/frames/` |
+| `tools/extract_trees.py` | lifts `assets/raw/tree-type{1,2,3}.png` into transparent 2× sprites in `assets/sprites/` |
+| `tools/extract_bushes.py` | lifts `assets/raw/bush{1..4}.png` into transparent 2× sprites in `assets/sprites/` |
+| `tools/extract_plants.py` | lifts `assets/raw/plant{1..5}.png` into transparent 2× sprites in `assets/sprites/` |
+| `tools/extract_stones.py` | lifts `assets/raw/stone{1,2}.png` into transparent 2× sprites in `assets/sprites/` |
+| `tools/extract_region_props.py` | extracts `bridge`, `tree-type4`, `stone3`, and `mushroom1` into transparent 2× sprites in `assets/sprites/` |
+| `tools/extract_character.py` | slices `assets/characters/main-character/character-sheet.png` into aligned 140×220 (2×) frames in `assets/characters/main-character/frames/` |
 | `tools/sprite_common.py` | shared matte / 2× upscale / ground-shadow pipeline used by the prop extractors |
 
 Everything is deterministic from a seed: `buildWorld(1337)` in `src/main.ts`.
@@ -88,8 +88,8 @@ Everything is deterministic from a seed: `buildWorld(1337)` in `src/main.ts`.
 - **Stones (`sprites.stone`, 3 × 2 mirrored):** `stone1`..`stone3`
 - **Mushrooms (`sprites.mushroom`, 1 × 2 mirrored):** `mushroom1`
 - **Bridge (`sprites.bridge`, 1):** `bridge`
-- **Character (`assets/main-character/frames/*.png`):** 15 directional idle/walk/wave/sit frames
-- **Fireflies (`assets/fireflies.png`):** animated sprite frames for night ambience
+- **Character (`assets/characters/main-character/frames/*.png`):** 15 directional idle/walk/wave/sit frames
+- **Fireflies (`assets/sprites/fireflies.png`):** animated sprite frames for night ambience
 
 Each prop extractor keys out the backdrop around the source art, upscales to 2×, adds a soft olive ground shadow (except `bridge`), and anchors each sprite at its base. Re-run after editing a source asset:
 

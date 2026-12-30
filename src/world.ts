@@ -184,8 +184,10 @@ function buildRiver(): River {
     const t = i / (center.length - 1);
     const w = widthAt(t);
     const p = center[i];
-    const q = center[Math.min(i + 1, center.length - 1)];
-    const r = center[Math.max(i - 1, 0)];
+    // Smooth the centerline tangent over ±8 samples so inner-bend normals
+    // rotate gradually instead of whipping around tight control bends.
+    const q = center[Math.min(i + 8, center.length - 1)];
+    const r = center[Math.max(i - 8, 0)];
 
     let dx = q.x - r.x;
     let dy = q.y - r.y;
@@ -200,12 +202,150 @@ function buildRiver(): River {
 
     left.push({ x: p.x + nx * halfL, y: p.y + ny * halfL });
     right.push({ x: p.x - nx * halfR, y: p.y - ny * halfR });
-    edge.push({ x: p.x + nx * halfL, y: p.y + ny * halfL, nx, ny });
-    edge.push({ x: p.x - nx * halfR, y: p.y - ny * halfR, nx: -nx, ny: -ny });
+  }
+
+  unfoldBank(left);
+  unfoldBank(right);
+
+  for (let i = 0; i < center.length; i++) {
+    const q = left[Math.min(i + 1, left.length - 1)];
+    const r = left[Math.max(i - 1, 0)];
+    let ldx = q.x - r.x;
+    let ldy = q.y - r.y;
+    const llen = Math.hypot(ldx, ldy) || 1;
+    ldx /= llen;
+    ldy /= llen;
+
+    const rq = right[Math.min(i + 1, right.length - 1)];
+    const rr = right[Math.max(i - 1, 0)];
+    let rdx = rq.x - rr.x;
+    let rdy = rq.y - rr.y;
+    const rlen = Math.hypot(rdx, rdy) || 1;
+    rdx /= rlen;
+    rdy /= rlen;
+
+    edge.push({ x: left[i].x, y: left[i].y, nx: -ldy, ny: ldx });
+    edge.push({ x: right[i].x, y: right[i].y, nx: rdy, ny: -rdx });
   }
 
   const ring = [...left, ...right.slice().reverse()];
   return { ring, left, right, edge, center, path: closedPath(ring) };
+}
+
+function segIntersect(a: Vec2, b: Vec2, c: Vec2, d: Vec2): Vec2 | null {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const cdx = d.x - c.x;
+  const cdy = d.y - c.y;
+  const denom = abx * cdy - aby * cdx;
+  if (Math.abs(denom) < 1e-6) return null;
+  const acx = c.x - a.x;
+  const acy = c.y - a.y;
+  const t = (acx * cdy - acy * cdx) / denom;
+  const u = (acx * aby - acy * abx) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+    return { x: a.x + abx * t, y: a.y + aby * t };
+  }
+  return null;
+}
+
+/**
+ * Remove self-intersections, tight protruding tongues/pinches, and sharp cusps
+ * along river banks while preserving vertex count for `riverPoint()`.
+ */
+function unfoldBank(pts: Vec2[]): void {
+  const n = pts.length;
+  for (let pass = 0; pass < 8; pass++) {
+    let fixedAny = false;
+
+    // 1. Unfold self-intersecting loops and narrow peninsula pinches
+    for (let a = 0; a < n - 4; a++) {
+      const maxB = Math.min(n - 2, a + 70);
+      let spanEnd = -1;
+      let hitPt: Vec2 | null = null;
+
+      // Prefer true segment crossings first
+      for (let b = maxB; b >= a + 2; b--) {
+        const hit = segIntersect(pts[a], pts[a + 1], pts[b], pts[b + 1]);
+        if (hit) {
+          spanEnd = b + 1;
+          hitPt = hit;
+          break;
+        }
+      }
+
+      // Otherwise check for narrow U-turn peninsulas/pinches (arcLen >> chord)
+      if (spanEnd === -1) {
+        let arcLen =
+          Math.hypot(pts[a + 1].x - pts[a].x, pts[a + 1].y - pts[a].y) +
+          Math.hypot(pts[a + 2].x - pts[a + 1].x, pts[a + 2].y - pts[a + 1].y) +
+          Math.hypot(pts[a + 3].x - pts[a + 2].x, pts[a + 3].y - pts[a + 2].y);
+        for (let b = a + 4; b <= Math.min(n - 1, a + 55); b++) {
+          arcLen += Math.hypot(pts[b].x - pts[b - 1].x, pts[b].y - pts[b - 1].y);
+          const chord = Math.hypot(pts[b].x - pts[a].x, pts[b].y - pts[a].y);
+          if (chord < 115 && arcLen > Math.max(24, chord * 1.42)) {
+            spanEnd = b;
+          }
+        }
+      }
+
+      if (spanEnd !== -1) {
+        const span = spanEnd - a;
+        if (hitPt) {
+          for (let k = a + 1; k < spanEnd; k++) {
+            const frac = (k - a) / span;
+            if (frac < 0.5) {
+              const t = frac * 2;
+              pts[k] = { x: lerp(pts[a].x, hitPt.x, t), y: lerp(pts[a].y, hitPt.y, t) };
+            } else {
+              const t = (frac - 0.5) * 2;
+              pts[k] = { x: lerp(hitPt.x, pts[spanEnd].x, t), y: lerp(hitPt.y, pts[spanEnd].y, t) };
+            }
+          }
+        } else {
+          for (let k = a + 1; k < spanEnd; k++) {
+            const t = (k - a) / span;
+            pts[k] = {
+              x: lerp(pts[a].x, pts[spanEnd].x, t),
+              y: lerp(pts[a].y, pts[spanEnd].y, t),
+            };
+          }
+        }
+        for (let s = 0; s < 3; s++) {
+          for (let k = Math.max(1, a - 2); k <= Math.min(n - 2, spanEnd + 2); k++) {
+            pts[k] = {
+              x: (pts[k - 1].x + pts[k].x * 2 + pts[k + 1].x) * 0.25,
+              y: (pts[k - 1].y + pts[k].y * 2 + pts[k + 1].y) * 0.25,
+            };
+          }
+        }
+        fixedAny = true;
+        a = spanEnd;
+      }
+    }
+
+    // 2. Relax any remaining sharp local creases or bunched-up vertices
+    for (let s = 0; s < 4; s++) {
+      for (let i = 1; i < n - 1; i++) {
+        const v1x = pts[i].x - pts[i - 1].x;
+        const v1y = pts[i].y - pts[i - 1].y;
+        const v2x = pts[i + 1].x - pts[i].x;
+        const v2y = pts[i + 1].y - pts[i].y;
+        const l1 = Math.hypot(v1x, v1y);
+        const l2 = Math.hypot(v2x, v2y);
+        const cos = l1 > 0.5 && l2 > 0.5 ? (v1x * v2x + v1y * v2y) / (l1 * l2) : -1;
+        if (cos < 0.8 || l1 < 5 || l2 < 5) {
+          pts[i] = {
+            x: (pts[i - 1].x + pts[i].x * 2 + pts[i + 1].x) * 0.25,
+            y: (pts[i - 1].y + pts[i].y * 2 + pts[i + 1].y) * 0.25,
+          };
+          fixedAny = true;
+        }
+      }
+    }
+
+    if (!fixedAny) break;
+  }
 }
 
 // Low-res occupancy grid so placement queries are cheap.
@@ -448,8 +588,33 @@ function scatterProps(
     pebble: 9,
   };
 
+  // Max sprite bounding box (half-width, upward height at scale 1) for land-only props
+  // anchored at bottom-center (0.5, 1), so no part of the sprite sits in or overhangs water.
+  const SPRITE_DRY_BOUNDS: Partial<Record<PropType, { hw: number; h: number }>> = {
+    stone: { hw: 65, h: 113 },
+    bush: { hw: 96, h: 139 },
+    plant: { hw: 56, h: 129 },
+    mushroom: { hw: 40, h: 69 },
+    stump: { hw: 25, h: 53 },
+    flower: { hw: 29, h: 50 },
+  };
+
+  const spriteOnDryLand = (type: PropType, x: number, y: number, scale: number): boolean => {
+    const bounds = SPRITE_DRY_BOUNDS[type];
+    if (!bounds) return true;
+    const hw = bounds.hw * scale + 6;
+    const h = bounds.h * scale + 6;
+    for (const fx of [-0.9, -0.45, 0, 0.45, 0.9]) {
+      for (const fy of [0.05, -0.3, -0.65, -0.95]) {
+        if (mask.at(x + fx * hw, y + fy * h)) return false;
+      }
+    }
+    return true;
+  };
+
   // Type-aware overlap & intentional layering check
   const canPlace = (type: PropType, x: number, y: number, scale: number): boolean => {
+    if (!spriteOnDryLand(type, x, y, scale)) return false;
     const rA = FOOTPRINT_RADIUS[type] * scale;
     const nearby = placedGrid.queryRadius(x, y, 140);
     for (const p of nearby) {

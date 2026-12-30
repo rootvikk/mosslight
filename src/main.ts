@@ -14,6 +14,8 @@ import { PostProcessFilter } from './postprocess.ts';
 import { WindSystem, sampleGust } from './wind.ts';
 import { WaterLife } from './water.ts';
 import { WildlifeSystem } from './wildlife.ts';
+import { loadMeadowAnimalFrames, MeadowAnimalSystem } from './meadowAnimals.ts';
+import { loadWoodsAnimalFrames, WoodsAnimalSystem } from './woodsAnimals.ts';
 import {
   createCloudShadowLayer,
   createMushroomGlowLayer,
@@ -154,12 +156,22 @@ async function boot(): Promise<void> {
   const world = buildWorld(1337);
   const cam = new Camera(world, initialView.w, initialView.h);
   const terrain = new TerrainLayer(world, new Rng(9001), cam.bounds());
-  const [sprites, boatSprites, lanternSprite, charFrames, fireflyFrames] = await Promise.all([
+  const [
+    sprites,
+    boatSprites,
+    lanternSprite,
+    charFrames,
+    fireflyFrames,
+    meadowAnimalFrames,
+    woodsAnimalFrames,
+  ] = await Promise.all([
     buildSprites(),
     loadBoatSprites(),
     loadLanternSprite(),
     loadCharacterFrames(),
     loadFireflyFrames(),
+    loadMeadowAnimalFrames(),
+    loadWoodsAnimalFrames(),
   ]);
   const riverRatio = world.river.center.length / 220;
   const sparkles = sampleSparkles(world, new Rng(555), Math.round(1800 * riverRatio));
@@ -608,6 +620,31 @@ const getPrimaryBoat = (): Boat => {
 const character = new Character(charFrames, world.start.x, world.start.y);
 propsContainer.addChild(character.shadow);
 propsContainer.addChild(character.sprite);
+
+const meadowAnimals = new MeadowAnimalSystem(world, meadowAnimalFrames, propsContainer, {
+  onBirdFlutter: (_x, _y, daylight) => {
+    if (daylight >= 0.25) {
+      audio.playBirdReply(daylight * 0.7);
+    }
+  },
+  onRustleFoliage: (rx, ry, intensity) => {
+    for (const node of propGrid.queryRadius(rx, ry, 44)) {
+      if (!FOLIAGE_REACT[node.prop.type]) continue;
+      const pushX = node.prop.x >= rx ? 0.45 : -0.45;
+      pokePropNode(node, pushX, intensity, false, wind, audio);
+    }
+  },
+});
+
+const woodsAnimals = new WoodsAnimalSystem(world, woodsAnimalFrames, propsContainer, {
+  onRustleFoliage: (rx, ry, intensity) => {
+    for (const node of propGrid.queryRadius(rx, ry, 44)) {
+      if (!FOLIAGE_REACT[node.prop.type]) continue;
+      const pushX = node.prop.x >= rx ? 0.45 : -0.45;
+      pokePropNode(node, pushX, intensity, false, wind, audio);
+    }
+  },
+});
 
 const cloudShadows = createCloudShadowLayer(world);
 worldContainer.addChild(cloudShadows.sprite);
@@ -1294,6 +1331,8 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       if (wildlife.onPlayerWave(character.x, character.y, daylight, cam.bounds())) {
         audio.playBirdReply(daylight);
       }
+      meadowAnimals.onPlayerWave(character.x, character.y, daylight);
+      woodsAnimals.onPlayerWave(character.x, character.y, daylight);
 
       for (const node of propGrid.queryRadius(character.x, character.y, 130)) {
         const p = node.prop;
@@ -1359,6 +1398,12 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     }
 
     if (wildlife.onTapWorld(wx, wy, lighting.daylightFactor)) {
+      return;
+    }
+    if (meadowAnimals.onTapWorld(wx, wy, lighting.daylightFactor)) {
+      return;
+    }
+    if (woodsAnimals.onTapWorld(wx, wy, lighting.daylightFactor)) {
       return;
     }
 
@@ -1557,6 +1602,14 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       ...sitFocus,
       daylightFactor: lighting.daylightFactor,
     });
+    meadowAnimals.update(dt, cam.bounds(), {
+      ...sitFocus,
+      daylightFactor: lighting.daylightFactor,
+    });
+    woodsAnimals.update(dt, cam.bounds(), {
+      ...sitFocus,
+      daylightFactor: lighting.daylightFactor,
+    });
     cloudShadows.update(dt, t, lighting.cloudAlpha);
 
     updateFootprints(dt);
@@ -1589,6 +1642,12 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     audio,
     ripples,
     wildlife,
+    get meadowAnimals() {
+      return meadowAnimals.getSnapshot();
+    },
+    get woodsAnimals() {
+      return woodsAnimals.getSnapshot();
+    },
     get fireflyMinigame() {
       return fireflyMinigame?.getSnapshot() ?? null;
     },

@@ -39,7 +39,7 @@ type FrameName = (typeof FRAME_NAMES)[number];
 export type CharacterFrames = Record<FrameName, Texture>;
 
 const AVATAR_FRAME_URLS = import.meta.glob<string>(
-  '../assets/{main-character,avatars/*}/frames/*.png',
+  '../assets/characters/{main-character,avatars/*}/frames/*.png',
   { eager: true, query: '?url', import: 'default' }
 );
 
@@ -48,8 +48,8 @@ const frameCache = new Map<string, Promise<CharacterFrames>>();
 const frameUrl = (avatarId: string, name: FrameName): string => {
   const key =
     avatarId === 'main-character'
-      ? `../assets/main-character/frames/${name}.png`
-      : `../assets/avatars/${avatarId}/frames/${name}.png`;
+      ? `../assets/characters/main-character/frames/${name}.png`
+      : `../assets/characters/avatars/${avatarId}/frames/${name}.png`;
   const url = AVATAR_FRAME_URLS[key];
   if (!url) {
     throw new Error(`Missing character frame asset: ${key}`);

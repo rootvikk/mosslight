@@ -1,8 +1,8 @@
 """Strip baked-in oval ground shadows and stray cell-bleed pixels from character frames.
 
 Processes all 75 in-game frame PNGs across the 5 playable avatars:
-  - assets/main-character/frames/*.png (15 frames)
-  - assets/avatars/{red-panda,little-owl,cozy-fox,cozy-frog}/frames/*.png (60 frames)
+  - assets/characters/main-character/frames/*.png (15 frames)
+  - assets/characters/avatars/{red-panda,little-owl,cozy-fox,cozy-frog}/frames/*.png (60 frames)
 
 Main Menu portrait files (main-character.png and */portrait.png) are untouched.
 
@@ -17,11 +17,11 @@ from scipy import ndimage
 
 ROOT = Path(__file__).resolve().parent.parent
 AVATAR_FRAME_DIRS = [
-    ROOT / "assets" / "main-character" / "frames",
-    ROOT / "assets" / "avatars" / "red-panda" / "frames",
-    ROOT / "assets" / "avatars" / "little-owl" / "frames",
-    ROOT / "assets" / "avatars" / "cozy-fox" / "frames",
-    ROOT / "assets" / "avatars" / "cozy-frog" / "frames",
+    ROOT / "assets" / "characters" / "main-character" / "frames",
+    ROOT / "assets" / "characters" / "avatars" / "red-panda" / "frames",
+    ROOT / "assets" / "characters" / "avatars" / "little-owl" / "frames",
+    ROOT / "assets" / "characters" / "avatars" / "cozy-fox" / "frames",
+    ROOT / "assets" / "characters" / "avatars" / "cozy-frog" / "frames",
 ]
 
 

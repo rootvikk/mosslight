@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sprite_common import ASSETS, SHADOW_ALPHA, SHADOW_COLOR, soft_alpha  # noqa: E402
+from sprite_common import RAW_ASSETS, SHADOW_ALPHA, SHADOW_COLOR, SPRITES_DIR, soft_alpha  # noqa: E402
 
 # Target 2x max art dimensions (pixels, before padding) and outer-outline trim per tree.
 SPECS = {
@@ -78,7 +78,7 @@ def remove_paper_bg(rgb: np.ndarray, min_gap: int = 12) -> np.ndarray:
 
 
 def extract(i: int) -> tuple[int, int]:
-    raw_png = ASSETS / f"tree-type{i}.png"
+    raw_png = RAW_ASSETS / f"tree-type{i}.png"
     rgb = np.array(Image.open(raw_png).convert("RGB")).astype(np.float32)
     spec = SPECS[i]
     fg = remove_paper_bg(rgb, min_gap=spec["min_gap"])
@@ -157,7 +157,7 @@ def extract(i: int) -> tuple[int, int]:
     fg_layer.paste(pil_fg, (ox, oy))
     out = Image.alpha_composite(out, fg_layer)
 
-    out.save(ASSETS / f"tree-type{i}-sprite.png")
+    out.save(SPRITES_DIR / f"tree-type{i}-sprite.png")
     return W // 2, H // 2
 
 

@@ -654,7 +654,7 @@ export class FireflyHud {
     } else {
       this.timerEl.hidden = true;
       this.statusEl.hidden = false;
-      this.statusEl.textContent = 'Release at lantern [E]';
+      this.statusEl.textContent = 'Release at lantern';
     }
   }
 

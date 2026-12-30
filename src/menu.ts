@@ -36,27 +36,27 @@ const DEFAULT_AVATARS: AvatarOption[] = [
   {
     id: 'main-character',
     label: 'Meadow Bunny',
-    portraitUrl: new URL('../assets/main-character/main-character.png', import.meta.url).href,
+    portraitUrl: new URL('../assets/characters/main-character/main-character.png', import.meta.url).href,
   },
   {
     id: 'red-panda',
     label: 'Red Panda',
-    portraitUrl: new URL('../assets/avatars/red-panda/portrait.png', import.meta.url).href,
+    portraitUrl: new URL('../assets/characters/avatars/red-panda/portrait.png', import.meta.url).href,
   },
   {
     id: 'little-owl',
     label: 'Little Owl',
-    portraitUrl: new URL('../assets/avatars/little-owl/portrait.png', import.meta.url).href,
+    portraitUrl: new URL('../assets/characters/avatars/little-owl/portrait.png', import.meta.url).href,
   },
   {
     id: 'cozy-fox',
     label: 'Cozy Fox',
-    portraitUrl: new URL('../assets/avatars/cozy-fox/portrait.png', import.meta.url).href,
+    portraitUrl: new URL('../assets/characters/avatars/cozy-fox/portrait.png', import.meta.url).href,
   },
   {
     id: 'cozy-frog',
     label: 'Cozy Frog',
-    portraitUrl: new URL('../assets/avatars/cozy-frog/portrait.png', import.meta.url).href,
+    portraitUrl: new URL('../assets/characters/avatars/cozy-frog/portrait.png', import.meta.url).href,
   },
 ];
 

@@ -11,10 +11,10 @@ export interface MoteFocus {
   chillFactor: number;
 }
 
-const fireflyUrl = new URL('../assets/fireflies.png', import.meta.url).href;
+const fireflyUrl = new URL('../assets/sprites/fireflies.png', import.meta.url).href;
 
 /**
- * Loads assets/fireflies.png, removes its paper-gray background via edge flood-fill,
+ * Loads assets/sprites/fireflies.png, removes its paper-gray background via edge flood-fill,
  * and synthesizes 4 wing-flap animation frames around the thorax hinge.
  */
 export function loadFireflyFrames(): Promise<Texture[]> {

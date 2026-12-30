@@ -18,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from extract_region_props import remove_paper_bg  # noqa: E402
-from sprite_common import ASSETS, SHADOW_ALPHA, SHADOW_COLOR, soft_alpha  # noqa: E402
+from sprite_common import RAW_ASSETS, SHADOW_ALPHA, SHADOW_COLOR, SPRITES_DIR, soft_alpha  # noqa: E402
 
 SPECS = {
     "stone1": {"max_w": 184, "max_h": 160, "pad_bottom": 12},
@@ -27,7 +27,7 @@ SPECS = {
 
 
 def extract(name: str) -> tuple[int, int]:
-    raw_png = ASSETS / f"{name}.png"
+    raw_png = RAW_ASSETS / f"{name}.png"
     rgb = np.array(Image.open(raw_png).convert("RGB")).astype(np.float32)
     spec = SPECS[name]
     fg = remove_paper_bg(rgb, interior_bg=False)
@@ -81,7 +81,7 @@ def extract(name: str) -> tuple[int, int]:
     fg_layer.paste(pil_fg, (ox, oy))
     out = Image.alpha_composite(out, fg_layer)
 
-    out_path = ASSETS / f"{name}-sprite.png"
+    out_path = SPRITES_DIR / f"{name}-sprite.png"
     out.save(out_path)
     return W // 2, H // 2
 

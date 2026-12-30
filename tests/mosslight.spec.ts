@@ -91,6 +91,18 @@ interface GameDebugHandle {
     activeFireflies: Array<{ x: number; y: number; tier: 'gold' | 'amber' | 'blue'; points: number }>;
   } | null;
   advanceFireflyTimer: (seconds: number) => void;
+  meadowAnimals?: {
+    total: number;
+    visible: number;
+    rabbits: number;
+    songbirds: number;
+    mice: number;
+  };
+  woodsAnimals?: {
+    total: number;
+    visible: number;
+    squirrels: number;
+  };
 }
 
 interface GameSession {
@@ -1741,6 +1753,44 @@ test.describe('Mosslight mobile touch UI', () => {
     await expect
       .poll(async () => Math.abs((await readGameState(page)).camZoom - preSitZoom))
       .toBeLessThan(0.06);
+
+    expect(session.errors).toEqual([]);
+  });
+
+  test('meadow and woods roaming animals spawn and update cleanly without errors', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const meadowSnapshot = await page.evaluate(() => {
+      const game = (window as unknown as { __game?: GameDebugHandle }).__game;
+      return game?.meadowAnimals ?? null;
+    });
+
+    expect(meadowSnapshot).not.toBeNull();
+    expect(meadowSnapshot!.rabbits).toBeGreaterThan(0);
+    expect(meadowSnapshot!.songbirds).toBeGreaterThan(0);
+    expect(meadowSnapshot!.mice).toBeGreaterThan(0);
+    expect(meadowSnapshot!.total).toBe(
+      meadowSnapshot!.rabbits + meadowSnapshot!.songbirds + meadowSnapshot!.mice
+    );
+    expect(meadowSnapshot!.visible).toBeGreaterThan(0);
+
+    const woodsSnapshot = await page.evaluate(() => {
+      const game = (window as unknown as { __game?: GameDebugHandle }).__game;
+      return game?.woodsAnimals ?? null;
+    });
+
+    expect(woodsSnapshot).not.toBeNull();
+    expect(woodsSnapshot!.squirrels).toBeGreaterThan(0);
+    expect(woodsSnapshot!.total).toBe(woodsSnapshot!.squirrels);
+
+    // Wave and move briefly to exercise critter reactions and AI updates
+    await page.keyboard.press('e');
+    await waitForFrames(page, 10);
+    await page.keyboard.down('KeyD');
+    await waitForFrames(page, 15);
+    await page.keyboard.up('KeyD');
+    await waitForFrames(page, 10);
 
     expect(session.errors).toEqual([]);
   });
