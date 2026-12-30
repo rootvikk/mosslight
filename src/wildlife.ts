@@ -12,6 +12,7 @@ export interface WildlifeFocus {
   sitting: boolean;
   chillFactor: number;
   daylightFactor?: number;
+  inBoat?: boolean;
 }
 
 export interface WildlifeCallbacks {
@@ -90,6 +91,23 @@ interface Bird {
   color: number;
 }
 
+interface WaterStrider {
+  x: number;
+  y: number;
+  homeIdx: number;
+  sx: number;
+  sy: number;
+  tx: number;
+  ty: number;
+  u: number;
+  dartDuration: number;
+  state: 'rest' | 'dart';
+  restTimer: number;
+  angle: number;
+  phase: number;
+  size: number;
+}
+
 const BUTTERFLY_COLORS: ReadonlyArray<{ fill: number; accent: number; moth: boolean }> = [
   { fill: PAL_INT.bloom.white, accent: PAL_INT.inkSoft, moth: false },
   { fill: PAL_INT.bloom.pink, accent: 0xb77d89, moth: false },
@@ -130,6 +148,7 @@ export class WildlifeSystem {
   private readonly butterflies: Butterfly[] = [];
   private readonly dragonflies: Dragonfly[] = [];
   private readonly birds: Bird[] = [];
+  private readonly waterStriders: WaterStrider[] = [];
   private birdSpawnTimer = 1.8;
   private curiousTimer = 0.6;
   private lastDaylight = 1;
@@ -158,6 +177,7 @@ export class WildlifeSystem {
     const riverRatio = world.river.center.length / 220;
     this.initButterflies(Math.max(1, Math.round(3 * dimRatio)), Math.max(1, Math.round(3 * dimRatio)));
     this.initDragonflies(Math.max(1, Math.round(6 * riverRatio)));
+    this.initWaterStriders(Math.max(4, Math.round(14 * riverRatio)));
   }
 
   private pickNightLightTarget(fromX: number, fromY: number, focus?: WildlifeFocus): Vec2 | null {
@@ -338,6 +358,16 @@ export class WildlifeSystem {
         }
       }
     }
+    if (daylightFactor >= 0.25) {
+      for (const s of this.waterStriders) {
+        if (s.state !== 'rest') continue;
+        const dx = s.x - wx;
+        const dy = s.y - wy;
+        if (dx * dx + dy * dy <= rSq) {
+          this.assignStriderDart(s, { x: wx, y: wy }, false);
+        }
+      }
+    }
   }
 
   /**
@@ -404,7 +434,86 @@ export class WildlifeSystem {
         }
       }
     }
+    if (daylightFactor >= 0.25) {
+      for (const s of this.waterStriders) {
+        if (Math.hypot(s.x - wx, s.y - wy) < 24) {
+          this.assignStriderDart(s, { x: wx, y: wy }, true);
+          return true;
+        }
+      }
+    }
     return false;
+  }
+
+  private initWaterStriders(count: number): void {
+    const n = this.river.center.length;
+    const span = Math.max(1, n - 5);
+    for (let k = 0; k < count; k++) {
+      const homeIdx = clamp(2 + ((k + this.rng.range(0.15, 0.85)) / count) * span, 2, n - 3);
+      const sideU = this.rng.chance(0.5) ? this.rng.range(0.13, 0.24) : this.rng.range(0.76, 0.87);
+      const pt = riverPoint(this.river, homeIdx, sideU);
+      if (!this.world.mask.at(pt.x, pt.y)) continue;
+      this.waterStriders.push({
+        x: pt.x,
+        y: pt.y,
+        homeIdx,
+        sx: pt.x,
+        sy: pt.y,
+        tx: pt.x,
+        ty: pt.y,
+        u: 0,
+        dartDuration: 0.24,
+        state: 'rest',
+        restTimer: this.rng.range(0.4, 2.0),
+        angle: this.rng.range(0, Math.PI * 2),
+        phase: this.rng.range(0, Math.PI * 2),
+        size: this.rng.range(3.2, 4.4),
+      });
+    }
+  }
+
+  private assignStriderDart(s: WaterStrider, awayFrom?: Vec2, emitRipple = false): void {
+    const n = this.river.center.length;
+    const minI = Math.max(2, s.homeIdx - 8);
+    const maxI = Math.min(n - 3, s.homeIdx + 8);
+    let best: Vec2 | null = null;
+    let bestScore = -Infinity;
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const ang = this.rng.range(0, Math.PI * 2);
+      const dist = this.rng.range(24, 52);
+      const cx = s.x + Math.cos(ang) * dist;
+      const cy = s.y + Math.sin(ang) * dist * 0.78;
+      if (!this.world.mask.at(cx, cy)) continue;
+      const homePt = riverPoint(this.river, clamp(s.homeIdx, minI, maxI), 0.5);
+      const dHome = Math.hypot(cx - homePt.x, cy - homePt.y);
+      let score = -dHome * 0.25;
+      if (awayFrom) {
+        score += Math.hypot(cx - awayFrom.x, cy - awayFrom.y) * 1.5;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = { x: cx, y: cy };
+      }
+    }
+
+    if (!best) {
+      s.restTimer = this.rng.range(0.7, 1.5);
+      return;
+    }
+
+    s.sx = s.x;
+    s.sy = s.y;
+    s.tx = best.x;
+    s.ty = best.y;
+    s.u = 0;
+    const d = Math.hypot(best.x - s.x, best.y - s.y);
+    s.dartDuration = clamp(d / this.rng.range(125, 185), 0.16, 0.36);
+    s.angle = Math.atan2(best.y - s.y, best.x - s.x);
+    s.state = 'dart';
+    if (emitRipple) {
+      this.callbacks.onWaterRipple?.(s.x, s.y, 4.5, 0.35);
+    }
   }
 
   private recruitCuriousButterfly(focus: WildlifeFocus): void {
@@ -775,7 +884,9 @@ export class WildlifeSystem {
         d.hoverAnchorY = d.ty;
         d.state = 'hovering';
         d.hoverTimer = d.nearLily ? this.rng.range(1.1, 2.6) : this.rng.range(0.6, 1.5);
-        if (!d.nearLily && this.rng.chance(0.28)) {
+        const inView =
+          d.x >= bounds.left && d.x <= bounds.right && d.y >= bounds.top && d.y <= bounds.bottom;
+        if (inView && !d.nearLily && this.rng.chance(0.28)) {
           this.callbacks.onWaterRipple?.(d.x, d.y, 6.5, 0.45);
         }
         continue;
@@ -794,6 +905,39 @@ export class WildlifeSystem {
       const dy = d.y - prevY;
       if (dx * dx + dy * dy > 0.01) {
         d.angle = Math.atan2(dy, dx);
+      }
+    }
+
+    // 2b. Water striders along river eddies
+    const daylightNow = focus?.daylightFactor ?? 1;
+    if (daylightNow >= 0.25) {
+      for (const s of this.waterStriders) {
+        const inView =
+          s.x >= bounds.left && s.x <= bounds.right && s.y >= bounds.top && s.y <= bounds.bottom;
+        if (s.state === 'rest') {
+          s.restTimer -= dt;
+          s.x += Math.sin(t * 1.8 + s.phase) * 2.2 * dt;
+          s.y += Math.cos(t * 1.4 + s.phase) * 1.4 * dt;
+          if (s.restTimer <= 0) {
+            this.assignStriderDart(s, undefined, inView);
+          }
+          continue;
+        }
+
+        s.u += dt / s.dartDuration;
+        if (s.u >= 1) {
+          s.x = s.tx;
+          s.y = s.ty;
+          s.state = 'rest';
+          s.restTimer = this.rng.range(0.7, 2.2);
+          if (inView) {
+            this.callbacks.onWaterRipple?.(s.x, s.y, 4.0, 0.35);
+          }
+        } else {
+          const e = 1 - Math.pow(1 - s.u, 2.2);
+          s.x = s.sx + (s.tx - s.sx) * e;
+          s.y = s.sy + (s.ty - s.sy) * e;
+        }
       }
     }
 
@@ -886,12 +1030,62 @@ export class WildlifeSystem {
    */
   draw(g: Graphics, bounds: Bounds, daylightFactor = 1): void {
     this.drawButterflies(g, bounds, daylightFactor);
+    if (daylightFactor >= 0.25) {
+      this.drawWaterStriders(g, bounds);
+    }
     if (daylightFactor >= 0.3) {
       this.drawDragonflies(g, bounds);
     }
     if (daylightFactor >= 0.18) {
       this.drawBirds(g, bounds);
     }
+  }
+
+  private drawWaterStriders(g: Graphics, bounds: Bounds): void {
+    for (const s of this.waterStriders) {
+      if (
+        s.x < bounds.left - 18 ||
+        s.x > bounds.right + 18 ||
+        s.y < bounds.top - 18 ||
+        s.y > bounds.bottom + 18
+      ) {
+        continue;
+      }
+
+      const cos = Math.cos(s.angle);
+      const sin = Math.sin(s.angle);
+      const sz = s.size;
+
+      // Tiny water shadow
+      g.ellipse(s.x + 1, s.y + 3.5, sz * 0.55, sz * 0.2);
+      g.fill({ color: PAL_INT.water.shade, alpha: 0.2 });
+
+      // Four splayed rowing legs + delicate foot dimple highlights
+      for (const side of [-1, 1] as const) {
+        for (const fore of [-0.55, 0.55] as const) {
+          const lx = s.x + (cos * fore * 0.9 - sin * side * 1.15) * sz;
+          const ly = s.y + (sin * fore * 0.9 + cos * side * 1.15) * sz;
+          g.moveTo(s.x + cos * fore * 0.25 * sz, s.y + sin * fore * 0.25 * sz);
+          g.lineTo(lx, ly);
+          g.stroke({ color: PAL_INT.inkSoft, width: 0.7, alpha: 0.65, cap: 'round' });
+          g.circle(lx, ly, 0.9);
+          g.fill({ color: PAL_INT.water.glint, alpha: 0.42 });
+        }
+      }
+
+      // Slender olive-ink body
+      g.moveTo(s.x - cos * sz * 0.6, s.y - sin * sz * 0.6);
+      g.lineTo(s.x + cos * sz * 0.65, s.y + sin * sz * 0.65);
+      g.stroke({ color: PAL_INT.ink, width: 1.35, alpha: 0.85, cap: 'round' });
+    }
+  }
+
+  getSnapshot(): { waterStriders: number; dragonflies: number; butterflies: number } {
+    return {
+      waterStriders: this.waterStriders.length,
+      dragonflies: this.dragonflies.length,
+      butterflies: this.butterflies.length,
+    };
   }
 
   private drawButterflies(g: Graphics, bounds: Bounds, daylightFactor: number): void {

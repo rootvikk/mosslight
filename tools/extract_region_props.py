@@ -1,9 +1,9 @@
-"""Convert and extract the 4 new region-specific sprites into assets/*-sprite.png.
+"""Convert and extract the 3 new region-specific sprites into assets/*-sprite.png.
 
 Reads the generated JPGs (or existing assets/<name>.png), saves raw PNGs in
 assets/, removes the flat cream-white paper background via border-connected
 flood fill, resizes to consistent 2x sprite resolution, composites a soft
-olive ground shadow (except bridge), and writes assets/<name>-sprite.png.
+olive ground shadow, and writes assets/<name>-sprite.png.
 
     python tools/extract_region_props.py
 """
@@ -23,7 +23,6 @@ BRAIN_DIR = Path(
 )
 
 SOURCES = {
-    "bridge": "bridge_1797606400867.jpg",
     "tree-type4": "tree_type4_1797606400581.jpg",
     "stone3": "stone3_1797606401441.jpg",
     "mushroom1": "mushroom1_1797606406501.jpg",
@@ -31,7 +30,6 @@ SOURCES = {
 
 # Target 2x max dimension (width or height) in pixels, and whether to add ground shadow
 SPECS = {
-    "bridge": {"max_w": 420, "max_h": 240, "shadow": False, "pad_bottom": 4, "interior_bg": True},
     "tree-type4": {"max_w": 280, "max_h": 328, "shadow": True, "pad_bottom": 16, "interior_bg": True},
     "stone3": {"max_w": 236, "max_h": 210, "shadow": True, "pad_bottom": 14, "interior_bg": False},
     "mushroom1": {"max_w": 136, "max_h": 136, "shadow": True, "pad_bottom": 10, "interior_bg": False},
@@ -75,7 +73,7 @@ def remove_paper_bg(rgb: np.ndarray, interior_bg: bool = False) -> np.ndarray:
 
     bg = np.isin(lab, list(border_labels))
     if interior_bg:
-        # Also remove enclosed paper gaps (e.g. under bridge rails or between tree branches)
+        # Also remove enclosed paper gaps (e.g. between tree branches)
         inner_cand = (dist < 26.0) & (lum > 224.0) & ~bg
         lab_in, n_in = ndimage.label(inner_cand, structure=np.ones((3, 3)))
         if n_in > 0:

@@ -47,14 +47,14 @@ npm run preview
 | File | Role |
 | --- | --- |
 | `src/main.ts` | PixiJS v8 boot, scene graph, ticker loop, prop bend/squash/rustle physics, audio/HUD/menu wiring |
-| `src/world.ts` | 6600×6600 world (`buildWorld(1337)`), macro-biomes (`meadow`, `marsh`, `woods`, `scrubland`), stream spline, dirt paths, footbridge, prop scattering, `isWalkable` collision |
+| `src/world.ts` | 6600×6600 world (`buildWorld(1337)`), macro-biomes (`meadow`, `marsh`, `woods`, `scrubland`), stream spline, dirt paths, prop scattering, `isWalkable` collision |
 | `src/terrain.ts` | `TerrainLayer` — lazily bakes 1024×1024 ground chunks (grass washes, dirt paths, Wytchwood-inspired inked water, bank overhang, ground marks) |
 | `src/character.ts` | `Character` controller: 15 directional/emote frames, axis-separated collision, step cadence, wave/sit emotes |
 | `src/menu.ts` | Fullscreen `MainMenu` overlay with avatar carousel and rotating play-button labels |
 | `src/hud.ts` | `TimeCapsuleHud` top-center pill showing active time phase and remaining phase progress |
 | `src/timecycle.ts` | `TimeCycle` (300s full day across `morning`, `afternoon`, `evening`, `night`) and lighting/color-grade keyframes |
 | `src/audio.ts` | `AudioManager` — Web Audio music, time-of-day & river-distance ambience, foliage rustles, emotes, grass/wood footsteps |
-| `src/sprites.ts` | pre-renders procedural props × 5 tint variants at 2×; loads imported tree, bush, plant, stone, log, mushroom, and bridge sprites |
+| `src/sprites.ts` | pre-renders procedural props × 5 tint variants at 2×; loads imported tree, bush, plant, stone, mushroom, boat, and lantern sprites |
 | `src/spatial.ts` | `SpatialGrid<T>` 2D spatial hash for fast viewport culling and proximity queries |
 | `src/wind.ts` | shared 2D traveling gust field (`sampleGust`), airborne leaves/petals, rustle bursts, fading curved wind ribbons |
 | `src/water.ts` | subsurface fish silhouettes, pulsing/sliding shoreline foam, downstream V-wakes around river props |
@@ -66,13 +66,13 @@ npm run preview
 | `src/input.ts` | pointer drag, wheel, keyboard state |
 | `src/rng.ts` | seeded RNG + value/simplex noise / fbm |
 | `src/palette.ts` | the colour set, sampled by eye from the reference |
-| `src/types.ts` | shared TypeScript interfaces for world, river, bridges, paths, props, sparkles, flotsam, ripples, and motes |
+| `src/types.ts` | shared TypeScript interfaces for world, river, paths, props, sparkles, flotsam, ripples, and motes |
 | `src/style.css` | styles for the canvas, main menu overlay, and time-capsule HUD |
 | `tools/extract_trees.py` | lifts `assets/raw/tree-type{1,2,3}.png` into transparent 2× sprites in `assets/sprites/` |
 | `tools/extract_bushes.py` | lifts `assets/raw/bush{1..4}.png` into transparent 2× sprites in `assets/sprites/` |
 | `tools/extract_plants.py` | lifts `assets/raw/plant{1..5}.png` into transparent 2× sprites in `assets/sprites/` |
 | `tools/extract_stones.py` | lifts `assets/raw/stone{1,2}.png` into transparent 2× sprites in `assets/sprites/` |
-| `tools/extract_region_props.py` | extracts `bridge`, `tree-type4`, `stone3`, and `mushroom1` into transparent 2× sprites in `assets/sprites/` |
+| `tools/extract_region_props.py` | extracts `tree-type4`, `stone3`, and `mushroom1` into transparent 2× sprites in `assets/sprites/` |
 | `tools/extract_character.py` | slices `assets/characters/main-character/character-sheet.png` into aligned 140×220 (2×) frames in `assets/characters/main-character/frames/` |
 | `tools/sprite_common.py` | shared matte / 2× upscale / ground-shadow pipeline used by the prop extractors |
 
@@ -80,18 +80,17 @@ Everything is deterministic from a seed: `buildWorld(1337)` in `src/main.ts`.
 
 ### Imported props vs. procedural props
 
-`ref-game-art.jpg` and `ref2.jpg` are reference images, not assets. Reeds, lily pads, pebbles, flowers and stumps are drawn procedurally in that style, while trees, bushes, meadow plants, stones, mushrooms, the footbridge, fireflies, and character frames are loaded from PNG assets:
+`ref-game-art.jpg` and `ref2.jpg` are reference images, not assets. Reeds, lily pads, pebbles, flowers and stumps are drawn procedurally in that style, while trees, bushes, meadow plants, stones, mushrooms, boats, lanterns, fireflies, and character frames are loaded from PNG assets:
 
 - **Trees (`sprites.tree`, 4 × 2 mirrored):** `tree-type1`..`tree-type4`
 - **Bushes (`sprites.bush`, 4 × 2 mirrored):** `bush1`..`bush4`
 - **Plants (`sprites.plant`, 5 × 2 mirrored):** `plant1`..`plant5`
 - **Stones (`sprites.stone`, 3 × 2 mirrored):** `stone1`..`stone3`
 - **Mushrooms (`sprites.mushroom`, 1 × 2 mirrored):** `mushroom1`
-- **Bridge (`sprites.bridge`, 1):** `bridge`
 - **Character (`assets/characters/main-character/frames/*.png`):** 15 directional idle/walk/wave/sit frames
 - **Fireflies (`assets/sprites/fireflies.png`):** animated sprite frames for night ambience
 
-Each prop extractor keys out the backdrop around the source art, upscales to 2×, adds a soft olive ground shadow (except `bridge`), and anchors each sprite at its base. Re-run after editing a source asset:
+Each prop extractor keys out the backdrop around the source art, upscales to 2×, adds a soft olive ground shadow, and anchors each sprite at its base. Re-run after editing a source asset:
 
 ```bash
 python tools/extract_trees.py         # needs pillow, numpy, scipy

@@ -5,6 +5,13 @@ export interface InputTap {
   y: number;
 }
 
+export interface PointerSlingshotHandler {
+  onStart: (clientX: number, clientY: number) => boolean;
+  onMove: (clientX: number, clientY: number) => void;
+  onEnd: (clientX: number, clientY: number) => void;
+  onCancel: () => void;
+}
+
 export type ZoomSource = 'wheel' | 'pinch' | null;
 
 export interface InputDelta {
@@ -49,6 +56,9 @@ export class Input {
   private pointerTravel = 0;
   private canTap = false;
   private pendingTap: InputTap | null = null;
+  private slingshotHandler: PointerSlingshotHandler | null = null;
+  private slingshotPointerId: number | null = null;
+  private slingshotMoved = false;
   private readonly unconsumedDown = new Set<string>();
   private readonly pendingRelease = new Set<string>();
 
@@ -64,9 +74,21 @@ export class Input {
         this.pointerTravel = 0;
         this.canTap = e.pointerType !== 'mouse' || e.button === 0;
         this.pinchState = null;
+        if (this.canTap && this.slingshotHandler?.onStart(e.clientX, e.clientY)) {
+          this.slingshotPointerId = e.pointerId;
+          this.slingshotMoved = false;
+        } else {
+          this.slingshotPointerId = null;
+          this.slingshotMoved = false;
+        }
       } else {
-        // Multi-touch gestures must never fall through as a single-finger world tap.
+        // Multi-touch gestures must never fall through as a single-finger world tap or slingshot.
         this.canTap = false;
+        if (this.slingshotPointerId !== null) {
+          this.slingshotPointerId = null;
+          this.slingshotMoved = false;
+          this.slingshotHandler?.onCancel();
+        }
         if (!this.pinchState) {
           this.syncPinchState();
         }
@@ -92,9 +114,16 @@ export class Input {
       prev.y = e.clientY;
 
       if (this.activePointers.size === 1) {
+        this.pointerTravel += Math.hypot(stepDx, stepDy);
+        if (e.pointerId === this.slingshotPointerId) {
+          if (this.pointerTravel >= TAP_MAX_TRAVEL_PX) {
+            this.slingshotMoved = true;
+            this.slingshotHandler?.onMove(e.clientX, e.clientY);
+          }
+          return;
+        }
         this.dx += stepDx;
         this.dy += stepDy;
-        this.pointerTravel += Math.hypot(stepDx, stepDy);
         return;
       }
 
@@ -137,6 +166,18 @@ export class Input {
 
     const endPointer = (e: PointerEvent, allowTap: boolean): void => {
       if (!this.activePointers.has(e.pointerId)) return;
+
+      if (e.pointerId === this.slingshotPointerId) {
+        const moved = this.slingshotMoved;
+        this.slingshotPointerId = null;
+        this.slingshotMoved = false;
+        if (allowTap && this.enabled && moved) {
+          this.slingshotHandler?.onEnd(e.clientX, e.clientY);
+          allowTap = false;
+        } else {
+          this.slingshotHandler?.onCancel();
+        }
+      }
 
       if (
         allowTap &&
@@ -233,6 +274,11 @@ export class Input {
   }
 
   private resetTransientState(): void {
+    if (this.slingshotPointerId !== null) {
+      this.slingshotPointerId = null;
+      this.slingshotMoved = false;
+      this.slingshotHandler?.onCancel();
+    }
     this.clearPointers();
     this.pendingTap = null;
     this.dx = 0;
@@ -242,6 +288,10 @@ export class Input {
     this.keys.clear();
     this.unconsumedDown.clear();
     this.pendingRelease.clear();
+  }
+
+  setPointerSlingshotHandler(handler: PointerSlingshotHandler | null): void {
+    this.slingshotHandler = handler;
   }
 
   private syncPinchState(): void {

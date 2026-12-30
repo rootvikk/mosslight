@@ -61,6 +61,7 @@ interface DuckCritter extends BaseCritter {
   dabbleTimer: number;
   dabbleActive: number;
   wakeTimer: number;
+  escortTimer: number;
 }
 
 export interface MarshAnimalCallbacks {
@@ -316,6 +317,7 @@ export class MarshAnimalSystem {
       dabbleTimer: this.rng.range(4.2, 8.6),
       dabbleActive: 0,
       wakeTimer: 0,
+      escortTimer: 0,
     };
     this.critters.push(duck);
     return duck;
@@ -454,13 +456,32 @@ export class MarshAnimalSystem {
     }
   }
 
-  onPlayerWave(x: number, y: number, daylightFactor: number): void {
+  onPlayerWave(x: number, y: number, daylightFactor: number, inBoat = false): void {
     if (daylightFactor < 0.15) return;
+    const escortCands: Array<{ d: DuckCritter; dist: number }> = [];
     for (const d of this.critters) {
-      if (Math.hypot(d.x - x, d.y - y) > 240) continue;
-      d.facingLeft = x < d.x;
-      if (d.inWater) {
-        this.callbacks.onWaterRipple?.(d.x, d.y, 10 * Math.pow(d.sizeScale, 0.85), 0.55);
+      const dist = Math.hypot(d.x - x, d.y - y);
+      if (dist > 290) continue;
+      if (dist <= 240) {
+        d.facingLeft = x < d.x;
+        if (d.inWater) {
+          this.callbacks.onWaterRipple?.(d.x, d.y, 10 * Math.pow(d.sizeScale, 0.85), 0.55);
+        }
+      }
+      if (inBoat && d.inWater) {
+        escortCands.push({ d, dist });
+      }
+    }
+
+    if (inBoat && escortCands.length > 0) {
+      escortCands.sort((a, b) => a.dist - b.dist);
+      for (const { d } of escortCands.slice(0, 2)) {
+        d.escortTimer = 11.0;
+        d.fleeCooldown = 0;
+        const target = this.pickTarget(d, true, 32, 120, { toward: { x, y }, idealApproachDist: 86 });
+        if (target) {
+          this.startMove(d, target.pt, true, false);
+        }
       }
     }
   }
@@ -545,6 +566,7 @@ export class MarshAnimalSystem {
       tickCritterCommon(d, dt, 1);
       d.preenActive = Math.max(0, d.preenActive - dt);
       d.dabbleActive = Math.max(0, d.dabbleActive - dt);
+      d.escortTimer = Math.max(0, d.escortTimer - dt);
 
       const inView =
         d.alpha > 0.02 &&
@@ -598,12 +620,13 @@ export class MarshAnimalSystem {
     const dyFocus = d.y - focus.y;
     const playerDist = Math.hypot(dxFocus, dyFocus);
     const calmSitting = focus.sitting && focus.chillFactor > 0.72;
+    const escorting = d.escortTimer > 0 && Boolean(focus.inBoat);
     const nightRest = daylightFactor < 0.3;
     const fleeRadius =
-      (calmSitting ? 36 : focus.sitting ? 55 : 105) *
+      (escorting ? 52 : calmSitting ? 36 : focus.sitting ? 55 : 105) *
       clamp(1 + (1 - d.sizeScale) * 0.22, 0.92, 1.12);
     const panicRadius =
-      (calmSitting ? 28 : 72) * clamp(1 + (1 - d.sizeScale) * 0.16, 0.94, 1.08);
+      (escorting ? 34 : calmSitting ? 28 : 72) * clamp(1 + (1 - d.sizeScale) * 0.16, 0.94, 1.08);
     const minSeparation = 44 + 10 * d.sizeScale;
     const rippleScale = Math.pow(d.sizeScale, 0.85);
     const rustleScale = Math.pow(d.sizeScale, 0.9);
@@ -812,6 +835,20 @@ export class MarshAnimalSystem {
       Math.hypot(d.x - d.mentor.x, d.y - d.mentor.y) > 52 * d.mentor.sizeScale
     ) {
       d.followDelay = this.rng.range(0.08, 0.22);
+    }
+
+    if (
+      !nightRest &&
+      escorting &&
+      playerDist > 105 &&
+      playerDist < 360 &&
+      d.fleeCooldown <= 0
+    ) {
+      const target = this.pickTarget(d, true, 36, 125, { toward: focus, idealApproachDist: 86 });
+      if (target) {
+        this.startMove(d, target.pt, true, playerDist > 180);
+        return;
+      }
     }
 
     if (

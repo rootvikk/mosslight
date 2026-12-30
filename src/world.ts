@@ -1125,6 +1125,49 @@ export function nearestRiverCoords(
   return { i: iExact, u, x: pt.x, y: pt.y, dist: Math.hypot(wx - pt.x, wy - pt.y) };
 }
 
+export interface RiverCurrent {
+  tx: number;
+  ty: number;
+  /** World px/sec drift velocity at (i, u) */
+  vx: number;
+  vy: number;
+  /** Dimensionless multiplier for river-index particle advection */
+  indexRate: number;
+}
+
+/**
+ * Evaluates the river current vector and speed multiplier at river coords (i, u).
+ * Flow speeds up in narrow bends and mid-stream while slowing in wide basins and bank eddies.
+ */
+export function riverCurrentAt(river: River, i: number, u: number): RiverCurrent {
+  const center = river.center;
+  const n = center.length;
+  let fi = i % n;
+  if (fi < 0) fi += n;
+  const idx = clamp(Math.round(fi), 0, n - 1);
+  const a = center[Math.max(0, idx - 2)];
+  const b = center[Math.min(n - 1, idx + 2)];
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const tx = dx / len;
+  const ty = dy / len;
+
+  const p = riverPoint(river, fi, clamp(u, 0, 1));
+  const widthFactor = clamp(360 / Math.max(180, p.w), 0.52, 1.45);
+  const bankProfile = 0.35 + 0.65 * Math.sin(clamp(u, 0.05, 0.95) * Math.PI);
+  const indexRate = widthFactor * bankProfile;
+  const speed = 38 * indexRate;
+
+  return {
+    tx,
+    ty,
+    vx: tx * speed,
+    vy: ty * speed,
+    indexRate,
+  };
+}
+
 // Animated shimmer, stored in river space so the render loop can advance each
 // mark downstream instead of only pulsing it in place.
 export function sampleSparkles(world: World, rng: Rng, count = 900): Sparkle[] {

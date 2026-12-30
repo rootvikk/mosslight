@@ -364,11 +364,50 @@ export class AudioManager {
     }
   }
 
-  playWaterPlink(): void {
+  playWaterPlink(pitchStep = 0): void {
     if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
-    const f0 = 560 + Math.random() * 140;
-    this.playTone(f0, now, 0.085, 0.06, 'sine', f0 * 1.55);
+    const pentatonic = [1, 1.12246, 1.25992, 1.49831, 1.68179, 2.0, 2.24492] as const;
+    const ratio = pentatonic[Math.max(0, Math.min(pentatonic.length - 1, Math.floor(pitchStep)))];
+    const f0 = (540 + Math.random() * 60) * ratio;
+    this.playTone(f0, now, 0.09, 0.06, 'sine', f0 * 1.52);
+  }
+
+  playLilyChime(noteIndex = 0): void {
+    if (!this.canPlaySfx() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5] as const;
+    const idx = ((noteIndex % scale.length) + scale.length) % scale.length;
+    const f = scale[idx];
+    this.playTone(f, now, 0.34, 0.042, 'sine');
+    this.playTone(f * 1.5, now + 0.03, 0.24, 0.018, 'triangle');
+  }
+
+  playRowSplash(): void {
+    if (!this.canPlaySfx() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const f0 = 230 + Math.random() * 45;
+    this.playTone(f0, now, 0.075, 0.032, 'sine', f0 * 1.48);
+
+    if (this.sfxGain && this.pinkNoise) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.pinkNoise;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(720 + Math.random() * 160, now);
+      filter.frequency.exponentialRampToValueAtTime(1280, now + 0.11);
+      filter.Q.value = 1.4;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.sfxGain);
+      noise.start(now, Math.random() * 1.5, 0.14);
+    }
   }
 
   playHopSfx(kind: 'jump' | 'grass' | 'wood' | 'splash'): void {

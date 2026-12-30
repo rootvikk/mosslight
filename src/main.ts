@@ -1,18 +1,18 @@
 import './style.css';
-import { Application, Container, Graphics, Rectangle, Sprite, Texture } from 'pixi.js';
+import { Application, Container, Graphics, Rectangle, Sprite, Text, Texture } from 'pixi.js';
 import { PAL_INT } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
 import { buildWorld, sampleSparkles, sampleFlotsam, riverPoint, nearestRiverCoords } from './world.ts';
 import { TerrainLayer } from './terrain.ts';
 import { SpatialGrid } from './spatial.ts';
-import { buildSprites, loadBoatSprites, loadLanternSprite, SWAY } from './sprites.ts';
+import { buildSprites, createLilyBloomTextures, loadBoatSprites, loadLanternSprite, SWAY } from './sprites.ts';
 import { Boat, findBoatAnchors } from './boat.ts';
 import { makeGrainCanvas, TAU } from './brush.ts';
 import { Camera } from './camera.ts';
 import { Input } from './input.ts';
 import { PostProcessFilter } from './postprocess.ts';
 import { WindSystem, sampleGust } from './wind.ts';
-import { WaterLife } from './water.ts';
+import { WaterLife, type WaterLifeCallbacks } from './water.ts';
 import { WildlifeSystem } from './wildlife.ts';
 import { loadMeadowAnimalFrames, MeadowAnimalSystem } from './meadowAnimals.ts';
 import { loadWoodsAnimalFrames, WoodsAnimalSystem } from './woodsAnimals.ts';
@@ -186,7 +186,7 @@ async function boot(): Promise<void> {
   const ripples: Ripple[] = [];
   let rippleTimer = 0.6;
   const spawnRippleAt = (i: number, u: number, size = 14, drift = 0.75): void => {
-    if (ripples.length >= 24) ripples.shift();
+    if (ripples.length >= 40) ripples.shift();
     ripples.push({
       i,
       u,
@@ -197,9 +197,34 @@ async function boot(): Promise<void> {
     });
   };
   const spawnWorldRipple = (rx: number, ry: number, size = 12, drift = 0.6): void => {
+    if (size < 8 && ripples.length >= 18) return;
     const rc = nearestRiverCoords(world.river, rx, ry);
     spawnRippleAt(rc.i, rc.u, size, drift);
   };
+  const isNearRiverBank = (x: number, y: number, probeR: number): boolean => {
+    for (let k = 0; k < 8; k++) {
+      const ang = (k / 8) * Math.PI * 2;
+      if (world.mask.at(x + Math.cos(ang) * probeR, y + Math.sin(ang) * probeR)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const riverSegWidths = new Float32Array(world.river.left.length);
+  for (let i = 0; i < world.river.left.length; i++) {
+    const l = world.river.left[i];
+    const r = world.river.right[i];
+    riverSegWidths[i] = Math.hypot(r.x - l.x, r.y - l.y);
+  }
+  const riverFlowRateAt = (i: number, u: number): number => {
+    const n = riverSegWidths.length;
+    const idx = clamp(Math.floor(((i % n) + n) % n), 0, n - 1);
+    const w = riverSegWidths[idx] || 320;
+    const widthFactor = clamp(360 / Math.max(180, w), 0.52, 1.45);
+    const bankProfile = 0.35 + 0.65 * Math.sin(clamp(u, 0.05, 0.95) * Math.PI);
+    return widthFactor * bankProfile;
+  };
+  const lilyBloomTextures = createLilyBloomTextures();
   const wind = new WindSystem();
   const waterLife = new WaterLife(world);
   const wildlife = new WildlifeSystem(world, {
@@ -366,6 +391,7 @@ async function boot(): Promise<void> {
   const openPauseMenu = (): void => {
     if (mode !== 'playing') return;
     mode = 'paused';
+    slingshotState.active = false;
     input.setEnabled(false);
     setHudVisible(false);
     cinematicBars.setAmount(0);
@@ -508,7 +534,19 @@ async function boot(): Promise<void> {
     } else if (k === 'p') {
       timeCycle.togglePause();
     } else if (k === 'e') {
-      if (!toggleBoat()) {
+      const activeBoat = getActiveBoat();
+      if (activeBoat !== null) {
+        if (!toggleBoat()) {
+          // Wave from the boat out on open water to call nearby ducks into your wake
+          const lightingNow = timeCycle.sample();
+          audio.playWaveEmote();
+          if (wildlife.onPlayerWave(activeBoat.x, activeBoat.y, lightingNow.daylightFactor, cam.bounds())) {
+            audio.playBirdReply(lightingNow.daylightFactor);
+          }
+          marshAnimals.onPlayerWave(activeBoat.x, activeBoat.y, lightingNow.daylightFactor, true);
+          spawnWorldRipple(activeBoat.x, activeBoat.y, 13, 0.75);
+        }
+      } else if (!toggleBoat()) {
         interactLantern();
       }
     }
@@ -549,6 +587,7 @@ worldContainer.addChild(propsContainer);
 interface PropNode {
   prop: Prop;
   sprite: Sprite;
+  bloomSprite?: Sprite;
   baseScaleX: number;
   baseScaleY: number;
   bend: number;
@@ -560,6 +599,9 @@ interface PropNode {
   wasInside: boolean;
   submerge: number;
   submergeHold: number;
+  bloomTimer: number;
+  bloomCooldown: number;
+  lilyNoteIdx: number;
 }
 
 const propGrid = new SpatialGrid<PropNode>(256);
@@ -580,14 +622,22 @@ for (const p of world.props) {
   sprite.position.set(p.x, p.y);
   sprite.zIndex = p.y;
   sprite.visible = false;
+  let bloomSprite: Sprite | undefined;
   if (p.type === 'lily') {
     lilyContainer.addChild(sprite);
+    const bloomTex = lilyBloomTextures[p.variant % lilyBloomTextures.length];
+    bloomSprite = new Sprite(bloomTex);
+    bloomSprite.anchor.set(0.5, 0.5);
+    bloomSprite.position.set(p.x, p.y - 2);
+    bloomSprite.visible = false;
+    lilyContainer.addChild(bloomSprite);
   } else {
     propsContainer.addChild(sprite);
   }
   propGrid.insert(p.x, p.y, {
     prop: p,
     sprite,
+    bloomSprite,
     baseScaleX: scaleX,
     baseScaleY: scaleY,
     bend: 0,
@@ -599,7 +649,19 @@ for (const p of world.props) {
     wasInside: false,
     submerge: 0,
     submergeHold: 0,
+    bloomTimer: 0,
+    bloomCooldown: 0,
+    lilyNoteIdx: Math.abs(Math.round(p.x * 0.03 + p.y * 0.05)) % 6,
   });
+}
+
+function triggerLilyBloom(node: PropNode): void {
+  if (node.prop.type !== 'lily' || node.bloomCooldown > 0) return;
+  node.bloomTimer = 3.4;
+  node.bloomCooldown = 1.6;
+  node.squashVel -= 1.5;
+  wind.spawnRustle(node.prop.x, node.prop.y - 6, 3, 1.0);
+  audio.playLilyChime(node.lilyNoteIdx);
 }
 
 const boatAnchors = findBoatAnchors(world);
@@ -759,6 +821,12 @@ worldContainer.addChild(windGraphics);
 const wildlifeGraphics = new Graphics();
 worldContainer.addChild(wildlifeGraphics);
 
+const slingshotGraphics = new Graphics();
+worldContainer.addChild(slingshotGraphics);
+
+const skipPopupContainer = new Container();
+worldContainer.addChild(skipPopupContainer);
+
 const filterBounds = new Rectangle(-2, -2, initialView.w + 4, initialView.h + 4);
 const postFilter = new PostProcessFilter(grainTexture, initialView.w, initialView.h);
 worldRoot.filters = [postFilter];
@@ -767,6 +835,9 @@ worldRoot.filterArea = filterBounds;
 // Rendered above the night color-grading pass so fireflies and night glow stay luminous.
 const nightGlowContainer = new Container();
 app.stage.addChild(nightGlowContainer);
+
+const nightWaterGraphics = new Graphics();
+nightGlowContainer.addChild(nightWaterGraphics);
 
 const moteGlowContainer = new Container();
 nightGlowContainer.addChild(moteGlowContainer);
@@ -886,13 +957,13 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
 
   const b = cam.bounds();
   const river = world.river;
-  const nRiver = river.left.length;
   const hasVisibleRiver = updateVisibleRiverSegments(b);
 
   // Subsurface fish silhouettes beneath sparkles, shoreline lapping, and prop wakes
   waterLife.drawFish(g, t, b);
   waterLife.drawShoreline(g, t, b);
   waterLife.drawWakes(g, t, b);
+  waterLife.drawSurfaceExtras(g, t, b, lighting);
   for (const boatItem of boats) {
     if (
       boatItem.x < b.left - 220 ||
@@ -908,8 +979,7 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
   if (hasVisibleRiver) {
     // Animated water shimmer (spatially culled by visible river segments before trig/lerp)
     for (const s of sparkles) {
-      let fi = (s.i0 + t * s.flow) % nRiver;
-      if (fi < 0) fi += nRiver;
+      const fi = s.i0;
       if (!visibleRiverSeg[fi | 0]) continue;
 
       const u = s.u + Math.sin(t * s.bobSpeed + s.phase) * s.bob;
@@ -979,16 +1049,29 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
   }
 
   if (hasVisibleRiver) {
-    // Floating leaves and petals riding the current
+    // Floating leaves and petals riding the current (deflecting softly around moving boat bows)
     for (const f of flotsam) {
-      let fi = (f.i0 + t * f.flow) % nRiver;
-      if (fi < 0) fi += nRiver;
+      const fi = f.i0;
       if (!visibleRiverSeg[fi | 0]) continue;
 
       const u = f.u + Math.sin(t * f.bobSpeed + f.phase) * f.bob;
       const p = riverPoint(river, fi, u);
       if (p.x < b.left - 24 || p.x > b.right + 24 || p.y < b.top - 24 || p.y > b.bottom + 24) continue;
       if (Math.min(u, 1 - u) * p.w < 7) continue;
+
+      let pxDraw = p.x;
+      let pyDraw = p.y;
+      for (const boatItem of boats) {
+        if (Math.hypot(boatItem.vx, boatItem.vy) < 16) continue;
+        const dx = pxDraw - boatItem.x;
+        const dy = pyDraw - boatItem.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 1 && dist < 56) {
+          const push = (1 - dist / 56) * 16;
+          pxDraw += (dx / dist) * push;
+          pyDraw += (dy / dist) * push;
+        }
+      }
 
       const sz = f.size;
       const rot = f.spin + t * f.spinSpeed * f.dir;
@@ -1003,33 +1086,47 @@ function drawWaterLayer(t: number, lighting: TimeLighting): void {
           const a = (i / 10) * TAU;
           const lx = Math.cos(a) * sz;
           const ly = Math.sin(a) * sz * 0.55;
-          pts.push(p.x + lx * cos - ly * sin, p.y + lx * sin + ly * cos);
+          pts.push(pxDraw + lx * cos - ly * sin, pyDraw + lx * sin + ly * cos);
         }
         g.poly(pts, true);
         g.fill({ color: f.color, alpha });
 
         const dx = sz * 0.7 * cos;
         const dy = sz * 0.7 * sin;
-        g.moveTo(p.x - dx, p.y - dy);
-        g.lineTo(p.x + dx, p.y + dy);
+        g.moveTo(pxDraw - dx, pyDraw - dy);
+        g.lineTo(pxDraw + dx, pyDraw + dy);
         g.stroke({ color: 0x5c5344, width: 0.6, alpha: alpha * 0.5 * 0.5, cap: 'round' });
       } else {
         const dx = sz * cos;
         const dy = sz * sin;
         const px = sin * sz * 0.72;
         const py = cos * sz * 0.72;
-        g.moveTo(p.x - dx, p.y - dy);
-        g.quadraticCurveTo(p.x + px, p.y - py, p.x + dx, p.y + dy);
-        g.quadraticCurveTo(p.x - px, p.y + py, p.x - dx, p.y - dy);
+        g.moveTo(pxDraw - dx, pyDraw - dy);
+        g.quadraticCurveTo(pxDraw + px, pyDraw - py, pxDraw + dx, pyDraw + dy);
+        g.quadraticCurveTo(pxDraw - px, pyDraw + py, pxDraw - dx, pyDraw - dy);
         g.fill({ color: f.color, alpha });
 
         const vx = dx * 0.85;
         const vy = dy * 0.85;
-        g.moveTo(p.x - vx, p.y - vy);
-        g.lineTo(p.x + vx, p.y + vy);
+        g.moveTo(pxDraw - vx, pyDraw - vy);
+        g.lineTo(pxDraw + vx, pyDraw + vy);
         g.stroke({ color: 0x46542c, width: 0.7, alpha: alpha * 0.55 * 0.6, cap: 'round' });
       }
     }
+  }
+}
+
+function updateRiverParticles(dt: number): void {
+  const n = world.river.left.length;
+  for (const s of sparkles) {
+    const rate = riverFlowRateAt(s.i0, s.u);
+    s.i0 = (s.i0 + s.flow * rate * dt) % n;
+    if (s.i0 < 0) s.i0 += n;
+  }
+  for (const f of flotsam) {
+    const rate = riverFlowRateAt(f.i0, f.u);
+    f.i0 = (f.i0 + f.flow * rate * dt) % n;
+    if (f.i0 < 0) f.i0 += n;
   }
 }
 
@@ -1038,13 +1135,15 @@ function updateRipples(dt: number): void {
   rippleTimer -= dt;
   if (rippleTimer <= 0 && ripples.length < 12) {
     rippleTimer = rippleRng.range(0.7, 2.0);
+    const i = rippleRng.range(2, n - 3);
+    const u = rippleRng.range(0.22, 0.78);
     ripples.push({
-      i: rippleRng.range(2, n - 3),
-      u: rippleRng.range(0.22, 0.78),
+      i,
+      u,
       age: 0,
       life: rippleRng.range(2.2, 3.6),
       size: rippleRng.range(8, 20),
-      drift: rippleRng.range(0.4, 1.4),
+      drift: rippleRng.range(0.4, 1.4) * riverFlowRateAt(i, u),
     });
   }
   for (let k = ripples.length - 1; k >= 0; k--) {
@@ -1132,6 +1231,7 @@ function lerpTint(fromHex: number, toHex: number, t: number): number {
 function updateProps(dt: number, t: number): void {
   for (const prev of visiblePropNodes) {
     prev.sprite.visible = false;
+    if (prev.bloomSprite) prev.bloomSprite.visible = false;
   }
   const b = cam.bounds();
   const nextVisible = propGrid.queryBounds(b, 240, usePropScratchA ? propScratchA : propScratchB);
@@ -1171,6 +1271,7 @@ function updateProps(dt: number, t: number): void {
           node.squashVel -= 2.2;
           const rc = nearestRiverCoords(world.river, p.x, p.y);
           spawnRippleAt(rc.i, rc.u, 11 * p.scale, 0.55);
+          triggerLilyBloom(node);
         }
         node.submergeHold = 1.15;
         node.submerge = Math.min(1, node.submerge + dt * 6.5);
@@ -1180,6 +1281,10 @@ function updateProps(dt: number, t: number): void {
         node.submerge = Math.max(0, node.submerge - dt * 0.42);
       }
       node.wasInside = pressed;
+      node.bloomCooldown = Math.max(0, node.bloomCooldown - dt);
+      if (node.bloomTimer > 0) {
+        node.bloomTimer = Math.max(0, node.bloomTimer - dt);
+      }
     } else if (react) {
       node.shedCooldown = Math.max(0, node.shedCooldown - dt);
       const rad = Math.max(react.minRadius, react.radius * p.scale);
@@ -1293,6 +1398,26 @@ function updateProps(dt: number, t: number): void {
       p.type === 'lily'
         ? p.y + Math.sin(t * 0.9 + p.phase) * 0.8 * (1 - sub * 0.75) + sub * 6.5
         : p.y;
+
+    if (node.bloomSprite && p.type === 'lily') {
+      if (node.bloomTimer > 0) {
+        const targetParent = sub > 0.12 ? submergedLilyContainer : lilyContainer;
+        if (node.bloomSprite.parent !== targetParent) {
+          targetParent.addChild(node.bloomSprite);
+        }
+        const elapsed = 3.4 - node.bloomTimer;
+        const open = Math.min(1, elapsed / 0.25);
+        const fade = Math.min(1, node.bloomTimer / 0.65);
+        const bScale = (0.45 + 0.55 * open) * p.scale * 0.52 * (1 - sub * 0.2);
+        node.bloomSprite.visible = true;
+        node.bloomSprite.position.set(node.sprite.x, node.sprite.y - 2 * p.scale);
+        node.bloomSprite.scale.set(bScale, bScale);
+        node.bloomSprite.alpha = fade * (1 - sub * 0.5);
+        node.bloomSprite.rotation = node.sprite.rotation;
+      } else {
+        node.bloomSprite.visible = false;
+      }
+    }
   }
   visiblePropNodes = nextVisible;
 }
@@ -1318,15 +1443,131 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
 
 /* ------------------------------------------------------------------- loop */
 
-  const isNearRiverBank = (x: number, y: number, probeR: number): boolean => {
-    for (let k = 0; k < 8; k++) {
-      const ang = (k / 8) * Math.PI * 2;
-      if (world.mask.at(x + Math.cos(ang) * probeR, y + Math.sin(ang) * probeR)) {
-        return true;
-      }
-    }
-    return false;
+  interface SkipPopup {
+    text: Text;
+    age: number;
+    life: number;
+    vy: number;
+  }
+  const skipPopups: SkipPopup[] = [];
+
+  const spawnSkipPopup = (x: number, y: number, label: string): void => {
+    const text = new Text({
+      text: label,
+      style: {
+        fontFamily: "'Iosevka Charon Mono', ui-monospace, monospace",
+        fontSize: 13,
+        fontWeight: '700',
+        fill: 0xf6f1e2,
+        stroke: { color: 0x3c342a, width: 3.2 },
+      },
+      anchor: 0.5,
+    });
+    text.position.set(x, y - 14);
+    skipPopupContainer.addChild(text);
+    skipPopups.push({ text, age: 0, life: 1.05, vy: -22 });
   };
+
+  const updateSkipPopups = (dt: number): void => {
+    for (let i = skipPopups.length - 1; i >= 0; i--) {
+      const sp = skipPopups[i];
+      sp.age += dt;
+      if (sp.age >= sp.life) {
+        sp.text.destroy();
+        skipPopups.splice(i, 1);
+        continue;
+      }
+      const k = sp.age / sp.life;
+      sp.text.y += sp.vy * dt;
+      sp.text.alpha = k < 0.2 ? k / 0.2 : 1 - (k - 0.2) / 0.8;
+    }
+  };
+
+  const waterCallbacks: WaterLifeCallbacks = {
+    onSurfaceRipple: (rx, ry, size = 6.5, drift = 0.45) => spawnWorldRipple(rx, ry, size, drift),
+    onSplash: (sx, sy, count, kind, skipStep = 0) => {
+      wind.spawnPuff(sx, sy - 2, count, 'splash');
+      if (canHearAt(sx, sy, 460)) {
+        audio.playWaterPlink(kind === 'skip' ? skipStep : 0);
+      }
+      if (kind === 'skip') {
+        for (const node of propGrid.queryRadius(sx, sy, 36)) {
+          if (node.prop.type === 'lily') {
+            triggerLilyBloom(node);
+          }
+        }
+      }
+    },
+    onSkipLand: (lx, ly, skips, sankInWater) => {
+      if (!sankInWater) {
+        wind.spawnPuff(lx, ly - 1, 3, 'dust');
+      }
+      if (skips >= 3) {
+        spawnSkipPopup(lx, ly, `${skips} skips!`);
+      }
+    },
+    onDisturbWildlife: (wx, wy, rad) => {
+      const daylight = timeCycle.sample().daylightFactor;
+      marshAnimals.onDisturbance(wx, wy, rad);
+      wildlife.onDisturbance(wx, wy, rad * 0.85, daylight);
+    },
+  };
+
+  const slingshotState = {
+    active: false,
+    pullStartX: 0,
+    pullStartY: 0,
+    pullCurX: 0,
+    pullCurY: 0,
+  };
+
+  const clientToCanvas = (clientX: number, clientY: number): { sx: number; sy: number } => {
+    const rect = canvas.getBoundingClientRect();
+    return { sx: clientX - rect.left, sy: clientY - rect.top };
+  };
+
+  input.setPointerSlingshotHandler({
+    onStart: (clientX, clientY) => {
+      if (mode !== 'playing' || getActiveBoat() !== null || Boolean(fireflyMinigame?.getReleaseDirective())) {
+        return false;
+      }
+      const { sx, sy } = clientToCanvas(clientX, clientY);
+      const { x: wx, y: wy } = cam.screenToWorld(sx, sy);
+      if (!isNearRiverBank(character.x, character.y, 175)) return false;
+      if (!world.mask.at(wx, wy) && !isNearRiverBank(wx, wy, 28)) return false;
+      if (Math.hypot(wx - character.x, wy - (character.y - 24)) <= 32) return false;
+      slingshotState.active = true;
+      slingshotState.pullStartX = wx;
+      slingshotState.pullStartY = wy;
+      slingshotState.pullCurX = wx;
+      slingshotState.pullCurY = wy;
+      return true;
+    },
+    onMove: (clientX, clientY) => {
+      if (!slingshotState.active) return;
+      const { sx, sy } = clientToCanvas(clientX, clientY);
+      const { x: wx, y: wy } = cam.screenToWorld(sx, sy);
+      slingshotState.pullCurX = wx;
+      slingshotState.pullCurY = wy;
+    },
+    onEnd: (clientX, clientY) => {
+      if (!slingshotState.active) return;
+      const { sx, sy } = clientToCanvas(clientX, clientY);
+      const { x: wx, y: wy } = cam.screenToWorld(sx, sy);
+      const dx = slingshotState.pullStartX - wx;
+      const dy = slingshotState.pullStartY - wy;
+      const pullDist = Math.hypot(dx, dy);
+      slingshotState.active = false;
+      if (pullDist >= 8) {
+        const power = clamp(pullDist / 135, 0.2, 1.0);
+        waterLife.launchSkippedPebble(character.x, character.y, dx, dy, power, waterCallbacks);
+        character.glanceAt(character.x + dx);
+      }
+    },
+    onCancel: () => {
+      slingshotState.active = false;
+    },
+  });
 
   const pathGrid = new SpatialGrid<{ x: number; y: number; r: number }>(256);
   if (world.paths) {
@@ -1481,7 +1722,9 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       let rustled = false;
       for (const node of propGrid.queryRadius(x, y, 42)) {
         const p = node.prop;
-        if (p.type === 'mushroom') {
+        if (p.type === 'lily') {
+          triggerLilyBloom(node);
+        } else if (p.type === 'mushroom') {
           hasMushroom = true;
           pokePropNode(node, p.x >= x ? 0.6 : -0.6, 0.85, false, wind, audio);
         } else if (FOLIAGE_REACT[p.type]) {
@@ -1541,6 +1784,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
         if (p.type === 'lily' || p.type === 'reed') {
           const pushX = p.x >= wx ? 0.8 : -0.8;
           pokePropNode(node, pushX, 0.85, p.type === 'reed', wind, audio);
+          if (p.type === 'lily') triggerLilyBloom(node);
         }
       }
       return;
@@ -1631,11 +1875,20 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       const viewBounds = cam.bounds();
       const boatHooks = {
         onRipple: (i: number, u: number, size: number, drift: number) => spawnRippleAt(i, u, size, drift),
-        onDisturbFish: (x: number, y: number, rad: number) => waterLife.disturbFishNear(x, y, t, rad),
+        onDisturbFish: (x: number, y: number, rad: number) =>
+          waterLife.disturbFishNear(x, y, t, rad, waterCallbacks),
         onRowStroke: (bx: number, by: number) => {
-          audio.playWaterPlink();
+          audio.playRowSplash();
           marshAnimals.onDisturbance(bx, by, 145);
           wildlife.onDisturbance(bx, by, 95, timeCycle.sample().daylightFactor);
+        },
+        onBladeSplash: (bx: number, by: number) => {
+          wind.spawnPuff(bx, by, 3, 'splash');
+        },
+        onPowerStroke: (bx: number, by: number) => {
+          audio.playWaterPlink(2);
+          wind.spawnPuff(bx, by + 6, 7, 'splash');
+          marshAnimals.onDisturbance(bx, by, 170);
         },
       };
       const boardAllowed = getActiveBoat() === null && !releaseDirBefore;
@@ -1767,9 +2020,11 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       }
     }
 
+    updateRiverParticles(dt);
     updateRipples(dt);
+    updateSkipPopups(dt);
     const viewNow = cam.bounds();
-    waterLife.update(dt, t, viewNow, (rx, ry) => spawnWorldRipple(rx, ry, 6.5, 0.45));
+    waterLife.update(dt, t, viewNow, waterCallbacks, lighting);
     wind.update(dt, t, viewNow);
     moteSystem.update(dt, sitFocus);
     if (mode === 'playing' && character.state === 'walk') {
@@ -1779,41 +2034,33 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
         wildlife.onDisturbance(character.x, character.y, 44, lighting.daylightFactor);
       }
     }
-    wildlife.update(dt, t, viewNow, {
+    const animalFocus = {
       ...sitFocus,
       daylightFactor: lighting.daylightFactor,
-    });
-    meadowAnimals.update(
-      dt,
-      viewNow,
-      {
-        ...sitFocus,
-        daylightFactor: lighting.daylightFactor,
-      },
-      t
-    );
-    woodsAnimals.update(
-      dt,
-      viewNow,
-      {
-        ...sitFocus,
-        daylightFactor: lighting.daylightFactor,
-      },
-      t
-    );
-    marshAnimals.update(
-      dt,
-      viewNow,
-      {
-        ...sitFocus,
-        daylightFactor: lighting.daylightFactor,
-      },
-      t
-    );
+      inBoat: activeBoat !== null,
+    };
+    wildlife.update(dt, t, viewNow, animalFocus);
+    meadowAnimals.update(dt, viewNow, animalFocus, t);
+    woodsAnimals.update(dt, viewNow, animalFocus, t);
+    marshAnimals.update(dt, viewNow, animalFocus, t);
     cloudShadows.update(dt, t, lighting.cloudAlpha);
 
     updateFootprints(dt);
     drawWaterLayer(t, lighting);
+    nightWaterGraphics.clear();
+    waterLife.drawNightReflections(nightWaterGraphics, t, viewNow, lighting);
+    slingshotGraphics.clear();
+    if (slingshotState.active) {
+      waterLife.drawSlingshotPreview(
+        slingshotGraphics,
+        character.x,
+        character.y,
+        slingshotState.pullStartX,
+        slingshotState.pullStartY,
+        slingshotState.pullCurX,
+        slingshotState.pullCurY
+      );
+    }
     updateProps(dt, t);
     drawMotes(t, lighting, sitFocus);
     mushroomGlows.update(t, cam.bounds(), lighting);
@@ -1842,6 +2089,12 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     audio,
     ripples,
     wildlife,
+    get riverLife() {
+      return waterLife.getSnapshot();
+    },
+    get wildlifeStats() {
+      return wildlife.getSnapshot();
+    },
     get meadowAnimals() {
       return meadowAnimals.getSnapshot();
     },

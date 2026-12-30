@@ -1,9 +1,10 @@
 import type { Graphics } from 'pixi.js';
 import { sampleGaussian, sampleLogNormal } from './animalUtils.ts';
 import { PAL_INT } from './palette.ts';
-import { Rng, clamp } from './rng.ts';
+import { Rng, clamp, lerp } from './rng.ts';
 import { SpatialGrid } from './spatial.ts';
-import { riverPoint } from './world.ts';
+import { nearestRiverCoords, riverCurrentAt, riverPoint } from './world.ts';
+import type { TimeLighting } from './timecycle.ts';
 import type { Bounds, Prop, River, RiverEdgePoint, Vec2, World } from './types.ts';
 
 interface PropWake {
@@ -18,6 +19,7 @@ interface PropWake {
   radius: number;
   phase: number;
   strength: number;
+  hasEddy: boolean;
 }
 
 interface RiverFish {
@@ -41,6 +43,18 @@ interface RiverFish {
   nibbleActive: number;
 }
 
+interface LeapingFish {
+  sx: number;
+  sy: number;
+  ex: number;
+  ey: number;
+  age: number;
+  duration: number;
+  peakH: number;
+  size: number;
+  enteredSplash: boolean;
+}
+
 interface SwimWake {
   x: number;
   y: number;
@@ -53,28 +67,130 @@ interface SwimWake {
   life: number;
 }
 
+interface SkippedPebble {
+  sx: number;
+  sy: number;
+  ex: number;
+  ey: number;
+  age: number;
+  hopDur: number;
+  peakH: number;
+  dirX: number;
+  dirY: number;
+  hopDist: number;
+  skipCount: number;
+  maxSkips: number;
+  sank: boolean;
+  fadeAge: number;
+}
+
+interface RiverMist {
+  i: number;
+  u: number;
+  rx: number;
+  ry: number;
+  speedScale: number;
+  phase: number;
+  alpha: number;
+}
+
+export interface WaterLifeCallbacks {
+  onSurfaceRipple?: (x: number, y: number, size?: number, drift?: number) => void;
+  onSplash?: (x: number, y: number, count: number, kind: 'leap' | 'skip', skipStep?: number) => void;
+  onSkipLand?: (x: number, y: number, skips: number, sankInWater: boolean) => void;
+  onDisturbWildlife?: (x: number, y: number, radius: number) => void;
+}
+
+export interface WaterLifeSnapshot {
+  skippedPebbles: number;
+  leapingFish: number;
+  totalSkipsLaunched: number;
+}
+
 const FISH_COLOR = 0x3a5951;
+const LEAP_HIGHLIGHT = PAL_INT.water.glint;
+
+/**
+ * Computes predicted water-skip bounce points from `origin` along `dir` for
+ * both the slingshot trajectory preview and pebble launch validation.
+ */
+export function simulateSkipArc(
+  world: World,
+  originX: number,
+  originY: number,
+  dirX: number,
+  dirY: number,
+  power: number
+): { entryDist: number | null; bounces: Vec2[]; maxSkips: number } {
+  const len = Math.hypot(dirX, dirY) || 1;
+  const nx = dirX / len;
+  const ny = dirY / len;
+  const p = clamp(power, 0.2, 1.0);
+  const maxSkips = 2 + Math.round(p * 5);
+
+  let entryDist: number | null = null;
+  for (let d = 8; d <= 185; d += 8) {
+    if (world.mask.at(originX + nx * d, originY + ny * d)) {
+      entryDist = d;
+      break;
+    }
+  }
+  if (entryDist === null) {
+    return { entryDist: null, bounces: [], maxSkips: 0 };
+  }
+
+  const bounces: Vec2[] = [];
+  let curDist = entryDist + 24 + p * 42;
+  let hopLen = 46 + p * 46;
+
+  // Step slightly back toward water edge if first landing overshot a narrow channel
+  if (!world.mask.at(originX + nx * curDist, originY + ny * curDist)) {
+    curDist = entryDist + 10;
+  }
+
+  for (let s = 0; s < maxSkips; s++) {
+    const bx = originX + nx * curDist;
+    const by = originY + ny * curDist;
+    if (!world.mask.at(bx, by)) break;
+    bounces.push({ x: bx, y: by });
+    hopLen *= 0.74;
+    if (hopLen < 14) break;
+    curDist += hopLen;
+  }
+
+  return { entryDist, bounces, maxSkips };
+}
 
 /**
  * Manages living-water details along the river:
- * - Subsurface fish silhouettes swimming beneath sparkles
- * - Shoreline lapping foam and highlight strokes along riverbanks
- * - V-shaped wakes and trailing ripples downstream of river props
+ * - Subsurface fish silhouettes & occasional leaping fish arcs
+ * - Shoreline lapping foam, prop V-wakes, and swirling rock eddies
+ * - Morning/evening river mist and night moonlight/lantern water reflections
+ * - Interactive skipping pebbles
  */
 export class WaterLife {
+  private readonly world: World;
   private readonly river: River;
   private readonly wakes: PropWake[] = [];
   private readonly wakeGrid = new SpatialGrid<PropWake>(256);
   private readonly wakeScratch: PropWake[] = [];
   private readonly swimWakes: SwimWake[] = [];
   private readonly fish: RiverFish[] = [];
+  private readonly leaps: LeapingFish[] = [];
+  private readonly pebbles: SkippedPebble[] = [];
+  private readonly mists: RiverMist[] = [];
   private readonly rng: Rng;
+  private leapTimer = 3.2;
+  private leapCooldown = 0;
+  private totalSkipsLaunched = 0;
 
   constructor(world: World, seed = 2026) {
+    this.world = world;
     this.river = world.river;
     this.rng = new Rng(seed);
     this.initWakes(world);
     this.initFish(this.rng);
+    this.initMist(this.rng);
   }
 
   private initWakes(world: World): void {
@@ -154,6 +270,7 @@ export class WaterLife {
         radius: baseRadius,
         phase: p.phase,
         strength: p.type === 'lily' ? 0.95 : p.type === 'stone' ? 1.0 : 0.72,
+        hasEddy: p.type === 'stone' || p.type === 'reed',
       };
       this.wakes.push(wake);
       this.wakeGrid.insert(wake.x, wake.y, wake);
@@ -204,6 +321,22 @@ export class WaterLife {
     }
   }
 
+  private initMist(rng: Rng): void {
+    const n = this.river.center.length;
+    const count = Math.round(42 * (n / 220));
+    for (let k = 0; k < count; k++) {
+      this.mists.push({
+        i: rng.range(2, n - 3),
+        u: rng.range(0.2, 0.8),
+        rx: rng.range(36, 78),
+        ry: rng.range(14, 28),
+        speedScale: rng.range(0.45, 0.9),
+        phase: rng.range(0, Math.PI * 2),
+        alpha: rng.range(0.04, 0.085),
+      });
+    }
+  }
+
   /** Record a fading V-shaped wake chevron from a swimming duck or water creature. */
   addSwimWake(x: number, y: number, hx: number, hy: number, sizeScale = 1): void {
     if (this.swimWakes.length >= 44) this.swimWakes.shift();
@@ -220,12 +353,110 @@ export class WaterLife {
     });
   }
 
+  /** Spawns a parabolic leaping fish arc between two nearby river water points. */
+  spawnFishLeap(sx: number, sy: number, callbacks?: WaterLifeCallbacks): boolean {
+    if (this.leaps.length >= 4 || !this.world.mask.at(sx, sy)) return false;
+    const rc = nearestRiverCoords(this.river, sx, sy);
+    const cur = riverCurrentAt(this.river, rc.i, rc.u);
+    const baseAng = Math.atan2(cur.ty, cur.tx) + this.rng.range(-1.2, 1.2);
+    const dist = this.rng.range(26, 48);
+    const ex = sx + Math.cos(baseAng) * dist;
+    const ey = sy + Math.sin(baseAng) * dist * 0.72;
+    if (!this.world.mask.at(ex, ey)) return false;
+
+    this.leaps.push({
+      sx,
+      sy,
+      ex,
+      ey,
+      age: 0,
+      duration: this.rng.range(0.48, 0.68),
+      peakH: this.rng.range(16, 28),
+      size: this.rng.range(9.5, 13.5),
+      enteredSplash: false,
+    });
+    callbacks?.onSurfaceRipple?.(sx, sy, 8.5, 0.6);
+    callbacks?.onSplash?.(sx, sy, 4, 'leap');
+    return true;
+  }
+
+  /** Launches a skipping flat pebble from `origin` toward `dir` using slingshot `power`. */
+  launchSkippedPebble(
+    originX: number,
+    originY: number,
+    dirX: number,
+    dirY: number,
+    power: number,
+    callbacks?: WaterLifeCallbacks
+  ): boolean {
+    const len = Math.hypot(dirX, dirY);
+    if (len < 1e-4) return false;
+    const nx = dirX / len;
+    const ny = dirY / len;
+    const p = clamp(power, 0.2, 1.0);
+    const sim = simulateSkipArc(this.world, originX, originY, nx, ny, p);
+
+    this.totalSkipsLaunched++;
+    if (sim.entryDist === null || sim.bounces.length === 0) {
+      // Short gentle toss onto dry ground if player aimed away from water
+      const tossDist = 42 + p * 30;
+      const ex = clamp(originX + nx * tossDist, 40, this.world.W - 40);
+      const ey = clamp(originY + ny * tossDist, 40, this.world.H - 40);
+      this.pebbles.push({
+        sx: originX,
+        sy: originY - 12,
+        ex,
+        ey,
+        age: 0,
+        hopDur: 0.28,
+        peakH: 18,
+        dirX: nx,
+        dirY: ny,
+        hopDist: tossDist,
+        skipCount: 0,
+        maxSkips: 0,
+        sank: false,
+        fadeAge: 0,
+      });
+      return true;
+    }
+
+    const first = sim.bounces[0];
+    const firstDist = Math.hypot(first.x - originX, first.y - (originY - 12));
+    this.pebbles.push({
+      sx: originX,
+      sy: originY - 12,
+      ex: first.x,
+      ey: first.y,
+      age: 0,
+      hopDur: clamp(firstDist / (290 + p * 180), 0.16, 0.34),
+      peakH: 18 + p * 14,
+      dirX: nx,
+      dirY: ny,
+      hopDist: 46 + p * 46,
+      skipCount: 0,
+      maxSkips: sim.maxSkips,
+      sank: false,
+      fadeAge: 0,
+    });
+    callbacks?.onDisturbWildlife?.(originX, originY, 70);
+    return true;
+  }
+
   update(
     dt: number,
     t = 0,
     bounds?: Bounds,
-    onSurfaceRipple?: (x: number, y: number) => void
+    callbacksOrRipple?: WaterLifeCallbacks | ((x: number, y: number) => void),
+    lighting?: TimeLighting
   ): void {
+    const callbacks: WaterLifeCallbacks | undefined =
+      typeof callbacksOrRipple === 'function'
+        ? { onSurfaceRipple: callbacksOrRipple }
+        : callbacksOrRipple;
+
+    this.leapCooldown = Math.max(0, this.leapCooldown - dt);
+
     for (let i = this.swimWakes.length - 1; i >= 0; i--) {
       this.swimWakes[i].age += dt;
       if (this.swimWakes[i].age >= this.swimWakes[i].life) {
@@ -247,7 +478,7 @@ export class WaterLife {
         if (Math.abs(f.uOffset) < 0.001) f.uOffset = 0;
       }
 
-      if (bounds && onSurfaceRipple) {
+      if (bounds && callbacks?.onSurfaceRipple) {
         f.nibbleTimer -= dt;
         if (f.nibbleTimer <= 0) {
           f.nibbleTimer = this.rng.range(4.8, 10.5);
@@ -257,18 +488,127 @@ export class WaterLife {
             const p = riverPoint(this.river, iCur, uCur);
             if (p.w >= 32 && p.x >= bounds.left && p.x <= bounds.right && p.y >= bounds.top && p.y <= bounds.bottom) {
               f.nibbleActive = 0.55;
-              onSurfaceRipple(p.x, p.y);
+              callbacks.onSurfaceRipple(p.x, p.y);
             }
           }
         }
       }
+    }
+
+    // Periodic ambient fish leaps (livelier at morning & evening)
+    if (bounds) {
+      const duskBonus = lighting && (lighting.phase === 'morning' || lighting.phase === 'evening') ? 1.45 : 1.0;
+      this.leapTimer -= dt * duskBonus;
+      if (this.leapTimer <= 0) {
+        this.leapTimer = this.rng.range(4.0, 8.2);
+        const visFish = this.fish.filter((f) => {
+          const iCur = f.i0 + f.iOffset + t * f.flow;
+          const uCur = clamp(f.u + f.uOffset, 0.2, 0.8);
+          const p = riverPoint(this.river, iCur, uCur);
+          return (
+            p.w >= 48 &&
+            p.x >= bounds.left + 40 &&
+            p.x <= bounds.right - 40 &&
+            p.y >= bounds.top + 40 &&
+            p.y <= bounds.bottom - 40
+          );
+        });
+        if (visFish.length > 0 && this.leapCooldown <= 0) {
+          const chosen = this.rng.pick(visFish);
+          const iCur = chosen.i0 + chosen.iOffset + t * chosen.flow;
+          const p = riverPoint(this.river, iCur, clamp(chosen.u + chosen.uOffset, 0.24, 0.76));
+          if (this.spawnFishLeap(p.x, p.y, callbacks)) {
+            this.leapCooldown = 1.6;
+          }
+        }
+      }
+    }
+
+    for (let i = this.leaps.length - 1; i >= 0; i--) {
+      const l = this.leaps[i];
+      l.age += dt;
+      if (l.age >= l.duration) {
+        callbacks?.onSurfaceRipple?.(l.ex, l.ey, 11.5, 0.7);
+        callbacks?.onSplash?.(l.ex, l.ey, 5, 'leap');
+        this.leaps.splice(i, 1);
+      }
+    }
+
+    this.updatePebbles(dt, t, callbacks);
+    this.updateMist(dt);
+  }
+
+  private updatePebbles(dt: number, t: number, callbacks?: WaterLifeCallbacks): void {
+    for (let i = this.pebbles.length - 1; i >= 0; i--) {
+      const p = this.pebbles[i];
+      if (p.sank) {
+        p.fadeAge += dt;
+        if (p.fadeAge >= 0.35) {
+          this.pebbles.splice(i, 1);
+        }
+        continue;
+      }
+
+      p.age += dt;
+      if (p.age < p.hopDur) continue;
+
+      const lx = p.ex;
+      const ly = p.ey;
+      if (p.maxSkips > 0 && this.world.mask.at(lx, ly)) {
+        p.skipCount++;
+        const rSize = clamp(13 - p.skipCount * 1.0, 6.5, 13);
+        callbacks?.onSurfaceRipple?.(lx, ly, rSize, 0.75);
+        callbacks?.onSplash?.(lx, ly, 5, 'skip', p.skipCount - 1);
+        this.disturbFishNear(lx, ly, t, 110);
+        callbacks?.onDisturbWildlife?.(lx, ly, 105);
+
+        if (p.skipCount < p.maxSkips) {
+          const nextDist = p.hopDist * this.rng.range(0.68, 0.78);
+          if (nextDist >= 13) {
+            const steer = this.rng.range(-0.06, 0.06);
+            const cos = Math.cos(steer);
+            const sin = Math.sin(steer);
+            const ndx = p.dirX * cos - p.dirY * sin;
+            const ndy = p.dirX * sin + p.dirY * cos;
+            p.dirX = ndx;
+            p.dirY = ndy;
+            p.sx = lx;
+            p.sy = ly;
+            p.ex = lx + ndx * nextDist;
+            p.ey = ly + ndy * nextDist;
+            p.hopDist = nextDist;
+            p.hopDur = Math.max(0.11, p.hopDur * 0.8);
+            p.peakH = Math.max(4.5, p.peakH * 0.7);
+            p.age = 0;
+            continue;
+          }
+        }
+
+        // Final sink in water
+        p.sank = true;
+        p.fadeAge = 0;
+        callbacks?.onSkipLand?.(lx, ly, p.skipCount, true);
+      } else {
+        // Hit dry bank or dry toss
+        p.sank = true;
+        p.fadeAge = 0;
+        callbacks?.onSkipLand?.(lx, ly, p.skipCount, false);
+      }
+    }
+  }
+
+  private updateMist(dt: number): void {
+    const n = this.river.center.length;
+    for (const m of this.mists) {
+      const cur = riverCurrentAt(this.river, m.i, m.u);
+      m.i = (m.i + m.speedScale * cur.indexRate * dt) % Math.max(1, n - 2);
     }
   }
 
   /**
    * Nudges nearby subsurface fish away from a ripple or shoreline splash.
    */
-  disturbFishNear(wx: number, wy: number, t: number, radius = 135): boolean {
+  disturbFishNear(wx: number, wy: number, t: number, radius = 135, callbacks?: WaterLifeCallbacks): boolean {
     const rSq = radius * radius;
     let disturbed = false;
     for (const f of this.fish) {
@@ -297,6 +637,12 @@ export class WaterLife {
       f.burstU = pushU * (0.28 + 0.22 * strength);
       f.burstTimer = 1.25;
       disturbed = true;
+
+      if (this.leapCooldown <= 0 && this.rng.chance(0.22)) {
+        if (this.spawnFishLeap(p.x, p.y, callbacks)) {
+          this.leapCooldown = 2.2;
+        }
+      }
     }
     return disturbed;
   }
@@ -316,7 +662,6 @@ export class WaterLife {
       }
       if (p.w < 32) continue;
 
-      // Sample slightly ahead in the fish's swimming direction to orient the body
       const dtStep = 0.2;
       const burstActive = f.burstTimer > 0;
       const iAhead = iCur + dtStep * (f.flow + (burstActive ? f.burstI : 0));
@@ -412,7 +757,6 @@ export class WaterLife {
           continue;
         }
 
-        // Break shoreline foam into organic, sliding patches
         const patchWave = Math.sin(i * 0.72 - t * 0.55 + sideSeed);
         if (patchWave < -0.15) continue;
 
@@ -425,7 +769,6 @@ export class WaterLife {
         const inset1 = 2.2 + (0.5 + 0.5 * Math.sin(t * 1.35 - (i + 1) * 0.42 + sideSeed * 1.7)) * 4.2;
         const inset2 = 2.0 + (0.5 + 0.5 * Math.sin(t * 1.35 - (i + 2) * 0.42 + sideSeed * 1.7)) * 4.2;
 
-        // Outward normal is (nx, ny), so -nx, -ny moves inward onto the water surface
         const x0 = p0.x - e0.nx * inset0;
         const y0 = p0.y - e0.ny * inset0;
         const x1 = bank[i + 1].x - e1.nx * inset1;
@@ -466,7 +809,7 @@ export class WaterLife {
   }
 
   /**
-   * Draws V-shaped wakes and trailing ripples downstream of lily, reed, and river stone props.
+   * Draws V-shaped wakes, trailing ripples, and swirling eddies downstream of river props.
    */
   drawWakes(g: Graphics, t: number, b: Bounds): void {
     const margin = 48;
@@ -532,6 +875,34 @@ export class WaterLife {
           cap: 'round',
         });
       }
+
+      // Subtle swirling eddy curl behind stones & bank reeds
+      if (w.hasEddy) {
+        const eddyCycle = ((t * 0.52 + w.phase * 0.31) % 1 + 1) % 1;
+        const eddyAlpha = Math.sin(eddyCycle * Math.PI) * 0.16 * w.strength;
+        if (eddyAlpha > 0.02) {
+          const ex = w.x + w.fx * (w.radius * 0.9 + eddyCycle * 10);
+          const ey = w.y + w.fy * (w.radius * 0.9 + eddyCycle * 10);
+          const spinDir = Math.sin(w.phase) >= 0 ? 1 : -1;
+          const startAng = w.phase + t * 2.2 * spinDir;
+          const er = 3.2 + eddyCycle * 3.8;
+          for (let s = 0; s <= 7; s++) {
+            const frac = s / 7;
+            const ang = startAng + spinDir * frac * Math.PI * 1.45;
+            const rad = er * (0.4 + frac * 0.6);
+            const px = ex + Math.cos(ang) * rad;
+            const py = ey + Math.sin(ang) * rad * 0.66;
+            if (s === 0) g.moveTo(px, py);
+            else g.lineTo(px, py);
+          }
+          g.stroke({
+            color: PAL_INT.water.glint,
+            width: 0.9,
+            alpha: eddyAlpha,
+            cap: 'round',
+          });
+        }
+      }
     }
 
     // Trailing V-wake chevrons behind swimming ducks
@@ -553,5 +924,239 @@ export class WaterLife {
       g.lineTo(rx, ry);
       g.stroke({ color: PAL_INT.water.light, width: 1.05, alpha, cap: 'round', join: 'round' });
     }
+  }
+
+  /**
+   * Draws airborne leaping fish arcs, water shadows, and skipped pebbles.
+   */
+  drawSurfaceExtras(g: Graphics, t: number, b: Bounds, lighting?: TimeLighting): void {
+    // 1. Soft feathered morning/evening mist wisps drifting along the river
+    const mistFactor =
+      lighting?.phase === 'morning'
+        ? 0.95
+        : lighting?.phase === 'evening'
+          ? 0.85
+          : lighting?.phase === 'night'
+            ? 0.3
+            : 0;
+    if (mistFactor > 0.05) {
+      for (const m of this.mists) {
+        const pt = riverPoint(this.river, m.i, m.u);
+        if (
+          pt.x < b.left - m.rx - 20 ||
+          pt.x > b.right + m.rx + 20 ||
+          pt.y < b.top - m.ry - 20 ||
+          pt.y > b.bottom + m.ry + 20
+        ) {
+          continue;
+        }
+        const breath = 0.72 + 0.28 * Math.sin(t * 0.55 + m.phase);
+        const baseAlpha = m.alpha * 0.55 * mistFactor * breath;
+        if (baseAlpha < 0.008) continue;
+        const rx = m.rx * (0.92 + 0.08 * breath);
+        const ry = m.ry;
+        g.ellipse(pt.x, pt.y, rx, ry);
+        g.fill({ color: 0xf0f6f0, alpha: baseAlpha * 0.32 });
+        g.ellipse(pt.x, pt.y, rx * 0.7, ry * 0.7);
+        g.fill({ color: 0xf2f7f2, alpha: baseAlpha * 0.42 });
+        g.ellipse(pt.x, pt.y, rx * 0.42, ry * 0.42);
+        g.fill({ color: 0xf5faf5, alpha: baseAlpha * 0.48 });
+      }
+    }
+
+    // 2. Leaping fish arcs
+    for (const l of this.leaps) {
+      const k = clamp(l.age / l.duration, 0, 1);
+      const gx = lerp(l.sx, l.ex, k);
+      const gy = lerp(l.sy, l.ey, k);
+      if (gx < b.left - 36 || gx > b.right + 36 || gy < b.top - 48 || gy > b.bottom + 36) {
+        continue;
+      }
+
+      const z = 4 * l.peakH * k * (1 - k);
+      const shadowScale = 1 - (z / l.peakH) * 0.45;
+      g.ellipse(gx, gy, l.size * 0.45 * shadowScale, l.size * 0.18 * shadowScale);
+      g.fill({ color: PAL_INT.water.shade, alpha: 0.25 * (1 - Math.abs(k - 0.5) * 0.6) });
+
+      const vx = l.ex - l.sx;
+      const vy = l.ey - l.sy - 4 * l.peakH * (1 - 2 * k);
+      const ang = Math.atan2(vy, vx);
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      const fx = gx;
+      const fy = gy - z;
+      const L = l.size;
+      const W = l.size * 0.24;
+
+      const noseX = fx + cos * (L * 0.48);
+      const noseY = fy + sin * (L * 0.48);
+      const tailX = fx - cos * (L * 0.52);
+      const tailY = fy - sin * (L * 0.52);
+      const sideX = -sin * W;
+      const sideY = cos * W;
+
+      g.moveTo(noseX, noseY);
+      g.quadraticCurveTo(fx + sideX, fy + sideY, tailX, tailY);
+      g.quadraticCurveTo(fx - sideX, fy - sideY, noseX, noseY);
+      g.fill({ color: FISH_COLOR, alpha: 0.85 });
+
+      // Silver-water glint stroke along upper back
+      g.moveTo(fx + cos * (L * 0.34), fy + sin * (L * 0.34) - 1);
+      g.lineTo(fx - cos * (L * 0.22), fy - sin * (L * 0.22) - 1);
+      g.stroke({ color: LEAP_HIGHLIGHT, width: 1.15, alpha: 0.78, cap: 'round' });
+    }
+
+    // 3. Skipped pebbles
+    for (const p of this.pebbles) {
+      if (p.sank) {
+        const k = clamp(p.fadeAge / 0.35, 0, 1);
+        g.circle(p.ex, p.ey, 2.2 * (1 - k));
+        g.fill({ color: PAL_INT.water.shade, alpha: (1 - k) * 0.45 });
+        continue;
+      }
+      const k = clamp(p.age / p.hopDur, 0, 1);
+      const gx = lerp(p.sx, p.ex, k);
+      const gy = lerp(p.sy, p.ey, k);
+      if (gx < b.left - 32 || gx > b.right + 32 || gy < b.top - 48 || gy > b.bottom + 32) {
+        continue;
+      }
+      const z = 4 * p.peakH * k * (1 - k);
+      const shadowScale = clamp(1 - z / 45, 0.45, 1);
+      g.ellipse(gx, gy, 3.2 * shadowScale, 1.8 * shadowScale);
+      g.fill({ color: PAL_INT.inkSoft, alpha: 0.22 });
+
+      g.ellipse(gx, gy - z, 3.4, 2.4);
+      g.fill({ color: PAL_INT.stone.base, alpha: 0.96 });
+      g.stroke({ color: PAL_INT.ink, width: 1.1, alpha: 0.88 });
+    }
+  }
+
+  /**
+   * Draws soft horizontal moon/firefly reflections on water in nightGlowContainer.
+   */
+  drawNightReflections(g: Graphics, t: number, b: Bounds, lighting: TimeLighting): void {
+    const nf = lighting.nightFactor;
+    if (nf <= 0.12) return;
+    const n = this.river.center.length;
+    const alphaScale = clamp((nf - 0.12) / 0.88, 0, 1);
+
+    for (let i = 2; i < n - 2; i += 3) {
+      const c = this.river.center[i];
+      if (c.x < b.left - 60 || c.x > b.right + 60 || c.y < b.top - 60 || c.y > b.bottom + 60) {
+        continue;
+      }
+      const sway = Math.sin(t * 1.1 + i * 0.7) * 0.08;
+      const pt = riverPoint(this.river, i, 0.5 + sway);
+      const glintWave = 0.5 + 0.5 * Math.sin(t * 1.7 + i * 1.37);
+      if (glintWave < 0.35) continue;
+
+      const halfW = (6 + glintWave * 10) * Math.min(1.2, pt.w / 320);
+      const a = (glintWave - 0.35) * 0.26 * alphaScale;
+      g.moveTo(pt.x - halfW, pt.y);
+      g.lineTo(pt.x + halfW, pt.y + Math.sin(t * 2.1 + i) * 1.2);
+      g.stroke({ color: 0xd9e8ff, width: 1.1, alpha: a, cap: 'round' });
+    }
+
+    // Warm golden reflection shimmer near riverside lanterns
+    if (this.world.lanterns) {
+      for (const l of this.world.lanterns) {
+        if (l.x < b.left - 240 || l.x > b.right + 240 || l.y < b.top - 240 || l.y > b.bottom + 240) {
+          continue;
+        }
+        const rc = nearestRiverCoords(this.river, l.x, l.y);
+        if (rc.dist > 220) continue;
+        const proximity = 1 - rc.dist / 220;
+        for (let k = -1; k <= 1; k++) {
+          const shimmer = 0.6 + 0.4 * Math.sin(t * 2.6 + k * 1.7);
+          const rx = rc.x + k * 9 + Math.sin(t * 1.9 + k) * 3;
+          const ry = rc.y + k * 5;
+          if (!this.world.mask.at(rx, ry)) continue;
+          const w = 10 + (1 - Math.abs(k)) * 7;
+          g.moveTo(rx - w, ry);
+          g.lineTo(rx + w, ry);
+          g.stroke({ color: 0xffe49c, width: 1.4, alpha: 0.28 * proximity * shimmer * alphaScale, cap: 'round' });
+        }
+      }
+    }
+  }
+
+  /**
+   * Draws the hand-inked pebble-skip slingshot tether, dotted arc, and bounce rings.
+   */
+  drawSlingshotPreview(
+    g: Graphics,
+    originX: number,
+    originY: number,
+    pullStartX: number,
+    pullStartY: number,
+    pullCurX: number,
+    pullCurY: number
+  ): void {
+    const dx = pullStartX - pullCurX;
+    const dy = pullStartY - pullCurY;
+    const pullDist = Math.hypot(dx, dy);
+    if (pullDist < 6) return;
+
+    const power = clamp(pullDist / 135, 0.2, 1.0);
+    const dirX = dx / pullDist;
+    const dirY = dy / pullDist;
+    const sim = simulateSkipArc(this.world, originX, originY, dirX, dirY, power);
+
+    // Subtle pull-back tether from pointer anchor to current cursor
+    g.moveTo(pullStartX, pullStartY);
+    g.lineTo(pullCurX, pullCurY);
+    g.stroke({ color: PAL_INT.inkSoft, width: 1.6, alpha: 0.42, cap: 'round' });
+    g.circle(pullStartX, pullStartY, 3.2);
+    g.fill({ color: PAL_INT.paper, alpha: 0.72 });
+    g.stroke({ color: PAL_INT.inkSoft, width: 1.1, alpha: 0.65 });
+
+    // Pebble held at launch position
+    g.circle(originX, originY - 12, 3.5);
+    g.fill({ color: PAL_INT.stone.base, alpha: 0.95 });
+    g.stroke({ color: PAL_INT.ink, width: 1.1, alpha: 0.88 });
+
+    if (sim.bounces.length === 0) {
+      // Muted short indicator when aiming inland
+      const endX = originX + dirX * (38 + power * 26);
+      const endY = originY - 12 + dirY * (38 + power * 26);
+      g.moveTo(originX, originY - 12);
+      g.lineTo(endX, endY);
+      g.stroke({ color: PAL_INT.inkSoft, width: 1.2, alpha: 0.35, cap: 'round' });
+      return;
+    }
+
+    // Dotted arc from player to first bounce, then preview bounce rings along the river
+    let prevX = originX;
+    let prevY = originY - 12;
+    for (let bIdx = 0; bIdx < sim.bounces.length; bIdx++) {
+      const pt = sim.bounces[bIdx];
+      const dots = bIdx === 0 ? 5 : 3;
+      const arcH = bIdx === 0 ? 16 : 8 * Math.pow(0.75, bIdx);
+      for (let d = 1; d < dots; d++) {
+        const u = d / dots;
+        const ax = lerp(prevX, pt.x, u);
+        const ay = lerp(prevY, pt.y, u) - 4 * arcH * u * (1 - u);
+        g.circle(ax, ay, 1.5);
+        g.fill({ color: PAL_INT.paper, alpha: 0.78 });
+      }
+
+      const ringAlpha = clamp(0.72 - bIdx * 0.08, 0.28, 0.72);
+      const ringR = clamp(8.5 - bIdx * 0.75, 4.5, 8.5);
+      g.ellipse(pt.x, pt.y, ringR, ringR * 0.62);
+      g.stroke({ color: PAL_INT.water.glint, width: 1.4, alpha: ringAlpha });
+      g.circle(pt.x, pt.y, 2.0);
+      g.fill({ color: PAL_INT.paper, alpha: ringAlpha * 0.9 });
+
+      prevX = pt.x;
+      prevY = pt.y;
+    }
+  }
+
+  getSnapshot(): WaterLifeSnapshot {
+    return {
+      skippedPebbles: this.pebbles.length,
+      leapingFish: this.leaps.length,
+      totalSkipsLaunched: this.totalSkipsLaunched,
+    };
   }
 }

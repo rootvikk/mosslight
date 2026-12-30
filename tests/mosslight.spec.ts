@@ -68,6 +68,16 @@ interface GameDebugHandle {
   boat: BoatDebugHandle;
   boats: BoatDebugHandle[];
   ripples: unknown[];
+  riverLife?: {
+    skippedPebbles: number;
+    leapingFish: number;
+    totalSkipsLaunched: number;
+  };
+  wildlifeStats?: {
+    waterStriders: number;
+    dragonflies: number;
+    butterflies: number;
+  };
   timeCycle: {
     phase: 'morning' | 'afternoon' | 'evening' | 'night';
     paused: boolean;
@@ -1324,6 +1334,127 @@ test('renders basic gray overlay shadow for character across poses, hops, and bo
     () => (window as unknown as { __game: GameDebugHandle }).__game.character.shadow.visible
   );
   expect(inBoatShadow).toBe(false);
+
+  expect(session.errors).toEqual([]);
+});
+
+test('river slingshot skips pebbles, waves at riverside without spawning boats, and supports boat power-stroke', async ({
+  page,
+}) => {
+  const session = await openGame(page);
+  await enterMeadow(page);
+
+  // Move slightly toward the bank so character is well within shoreline skip range
+  await page.keyboard.down('KeyA');
+  await waitForFrames(page, 18);
+  await page.keyboard.up('KeyA');
+
+  // Verify water striders spawned along river eddies
+  const striderCount = await page.evaluate(
+    () => (window as unknown as { __game: GameDebugHandle }).__game.wildlifeStats?.waterStriders ?? 0
+  );
+  expect(striderCount).toBeGreaterThan(0);
+
+  // Click-and-drag from a visible river water point back toward the bank to skip a pebble
+  const riverStart = await page.evaluate(() => {
+    const g = (window as unknown as { __game: GameDebugHandle }).__game;
+    for (const pt of g.world.river.center) {
+      if (!g.world.mask.at(pt.x, pt.y)) continue;
+      const sx = g.cam.viewW / 2 + (pt.x - g.cam.x) * g.cam.zoom;
+      const sy = g.cam.viewH / 2 + (pt.y - g.cam.y) * g.cam.zoom;
+      if (sx > 120 && sx < g.cam.viewW - 180 && sy > 100 && sy < g.cam.viewH - 100) {
+        return {
+          sx,
+          sy,
+          pullX: g.character.x > pt.x ? sx + 100 : sx - 100,
+          pullY: sy + 18,
+          camX: g.cam.x,
+          camY: g.cam.y,
+        };
+      }
+    }
+    return null;
+  });
+  expect(riverStart).not.toBeNull();
+
+  await page.mouse.move(riverStart!.sx, riverStart!.sy);
+  await page.mouse.down();
+  await page.mouse.move(riverStart!.pullX, riverStart!.pullY, { steps: 8 });
+  await page.mouse.up();
+
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () => (window as unknown as { __game: GameDebugHandle }).__game.riverLife?.totalSkipsLaunched ?? 0
+      )
+    )
+    .toBeGreaterThanOrEqual(1);
+
+  // Ensure slingshot drag did not hijack into a large camera pan
+  const camDrift = await page.evaluate(
+    (s) => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      return Math.hypot(g.cam.x - s.camX, g.cam.y - s.camY);
+    },
+    riverStart!
+  );
+  expect(camDrift).toBeLessThan(8);
+
+  // Step north along the shore clear of the moored boat & lantern and verify E only triggers Wave
+  await page.keyboard.down('KeyW');
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const g = (window as unknown as { __game: GameDebugHandle }).__game;
+        return !g.boat.canBoard && !(g.fireflyMinigame?.nearLantern ?? false);
+      })
+    )
+    .toBe(true);
+  await page.keyboard.up('KeyW');
+
+  await page.keyboard.press('e');
+  await expect.poll(async () => (await readGameState(page)).charState).toBe('wave');
+
+  // Walk back down toward the moored boat, board it, and test Space power-stroke + night reflection cycle
+  await page.keyboard.down('KeyS');
+  await waitForFrames(page, 30);
+  await page.keyboard.up('KeyS');
+  await page.keyboard.down('KeyA');
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.canBoard)
+    )
+    .toBe(true);
+  await page.keyboard.up('KeyA');
+
+  await page.keyboard.press('e');
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.boat.occupied)
+    )
+    .toBe(true);
+
+  await page.keyboard.down('KeyA');
+  await page.keyboard.press(' ');
+  await waitForFrames(page, 14);
+  await page.keyboard.up('KeyA');
+
+  const boatState = await page.evaluate(() => {
+    const g = (window as unknown as { __game: GameDebugHandle }).__game;
+    return {
+      occupied: g.boat.occupied,
+      inWater: g.world.mask.at(g.boat.x, g.boat.y),
+    };
+  });
+  expect(boatState.occupied).toBe(true);
+  expect(boatState.inWater).toBe(true);
+
+  // Cycle to evening & night to exercise river mist and night water reflections
+  await page.keyboard.press('t');
+  await page.keyboard.press('t');
+  await waitForFrames(page, 8);
+  await page.keyboard.press('t');
+  await waitForFrames(page, 8);
 
   expect(session.errors).toEqual([]);
 });

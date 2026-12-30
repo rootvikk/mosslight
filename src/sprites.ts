@@ -206,6 +206,59 @@ export async function loadLanternSprite(): Promise<SpriteFrame> {
   return { texture, w: 79, h: 111, flip: false };
 }
 
+/**
+ * Generates 2× open water-lily blossom textures (pink and cream-white)
+ * used when lily pads bloom interactively in the pond/river.
+ */
+export function createLilyBloomTextures(): Texture[] {
+  const colors = [
+    { petal: PAL.bloom.pink, outline: '#b57b88' },
+    { petal: PAL.bloom.white, outline: '#b8b09c' },
+  ] as const;
+
+  return colors.map(({ petal, outline }) => {
+    const size = 34;
+    const c = document.createElement('canvas');
+    c.width = size * SS;
+    c.height = size * SS;
+    const ctx = c.getContext('2d')!;
+    ctx.scale(SS, SS);
+    ctx.translate(size * 0.5, size * 0.5);
+
+    // Subtle blossom shadow
+    ctx.fillStyle = PAL.leaf.deep;
+    ctx.globalAlpha = 0.24;
+    ctx.beginPath();
+    ctx.ellipse(0, 2.2, 8.2, 5.2, 0, 0, TAU);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // 6 layered rounded petals matching drawLily bud language
+    const petals = 6;
+    for (let i = 0; i < petals; i++) {
+      const a = (i / petals) * TAU - Math.PI * 0.5;
+      const px = Math.cos(a) * 4.4;
+      const py = Math.sin(a) * 3.1;
+      const p = new Path2D();
+      p.ellipse(px, py, 3.0, 4.4, a + Math.PI * 0.5, 0, TAU);
+      ctx.fillStyle = petal;
+      ctx.fill(p);
+      stroke(ctx, p, outline, 0.9, 0.82);
+    }
+
+    // Warm golden center
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 3.1, 2.3, 0, 0, TAU);
+    ctx.fillStyle = PAL.bloom.gold;
+    ctx.fill();
+    ctx.strokeStyle = '#a8873c';
+    ctx.lineWidth = 0.75;
+    ctx.stroke();
+
+    return Texture.from(c);
+  });
+}
+
 /* ---------------------------------------------------------------- pebbles */
 
 function drawPebble(ctx: CanvasRenderingContext2D, rng: Rng): void {

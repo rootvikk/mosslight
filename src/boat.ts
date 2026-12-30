@@ -1,7 +1,7 @@
 import { Graphics, Sprite, type Texture } from 'pixi.js';
 import { PAL_INT } from './palette.ts';
 import { clamp } from './rng.ts';
-import { isWalkable, nearestRiverCoords, riverPoint } from './world.ts';
+import { isWalkable, nearestRiverCoords, riverCurrentAt, riverPoint } from './world.ts';
 import type { Character } from './character.ts';
 import type { Input } from './input.ts';
 import type { BoatSprites } from './sprites.ts';
@@ -18,6 +18,8 @@ export interface BoatWaterHooks {
   onRipple: (i: number, u: number, size: number, drift: number) => void;
   onDisturbFish: (x: number, y: number, radius: number) => void;
   onRowStroke?: (x: number, y: number) => void;
+  onBladeSplash?: (x: number, y: number) => void;
+  onPowerStroke?: (x: number, y: number) => void;
 }
 
 /**
@@ -270,6 +272,10 @@ export class Boat {
   private lastStrokeIndex = -1;
   private wakeTimer = 0;
   private idleRippleTimer = 1.4;
+  private boostCooldown = 0;
+  private prevBoostKey = false;
+  private powerStrokeFlash = 0;
+  private prevDipSubmerged = false;
   private nearBladeTip: Vec2 | null = null;
   private farBladeTip: Vec2 | null = null;
   private readonly wakeTrail: Array<{ x: number; y: number; vx: number; vy: number; age: number; life: number }> = [];
@@ -311,6 +317,10 @@ export class Boat {
     this.canExit = this.atEdge;
     this.wakeTimer = 0;
     this.lastStrokeIndex = -1;
+    this.boostCooldown = 0.25;
+    this.prevBoostKey = true;
+    this.powerStrokeFlash = 0;
+    this.prevDipSubmerged = false;
     character.updateInBoat(
       this.x,
       this.y - 6,
@@ -363,6 +373,9 @@ export class Boat {
     allowBoard = true
   ): void {
     if (this.occupied) {
+      this.boostCooldown = Math.max(0, this.boostCooldown - dt);
+      this.powerStrokeFlash = Math.max(0, this.powerStrokeFlash - dt * 2.4);
+
       const k = input.keys;
       let mx = 0;
       let my = 0;
@@ -380,21 +393,57 @@ export class Boat {
         my /= len;
       }
 
+      const rcNow = nearestRiverCoords(world.river, this.x, this.y);
+      const current = riverCurrentAt(world.river, rcNow.i, rcNow.u);
+
       if (this.steering) {
-        this.vx += mx * BOAT_ACCEL * dt;
-        this.vy += my * BOAT_ACCEL * dt;
+        // Rhythmic oar-dip acceleration surge synced to the paddle stroke
+        const dipFactor = 0.62 + 0.56 * Math.max(0, Math.sin(this.steerPhase));
+        this.vx += mx * BOAT_ACCEL * dipFactor * dt;
+        this.vy += my * BOAT_ACCEL * dipFactor * dt;
         if (Math.abs(mx) > 0.12) {
           this.facingSign = mx >= 0 ? 1 : -1;
         }
       }
 
-      // Water drag & speed cap
+      // Gentle downstream river current drift while afloat
+      this.vx += current.vx * 0.42 * BOAT_DRAG * dt;
+      this.vy += current.vy * 0.42 * BOAT_DRAG * dt;
+
+      // Spacebar power-stroke glide boost
+      const boostDown = k.has(' ');
+      if (boostDown && !this.prevBoostKey && this.boostCooldown <= 0) {
+        let bx = mx;
+        let by = my;
+        if (len <= 0.05) {
+          const curSpeed = Math.hypot(this.vx, this.vy);
+          if (curSpeed > 18) {
+            bx = this.vx / curSpeed;
+            by = this.vy / curSpeed;
+          } else {
+            bx = this.facingSign;
+            by = 0;
+          }
+        }
+        const bLen = Math.hypot(bx, by) || 1;
+        this.vx += (bx / bLen) * 145;
+        this.vy += (by / bLen) * 145;
+        this.boostCooldown = 1.15;
+        this.powerStrokeFlash = 1.0;
+        hooks?.onPowerStroke?.(this.x, this.y);
+        hooks?.onRipple(rcNow.i, rcNow.u, 17, 1.0);
+        hooks?.onDisturbFish(this.x, this.y, 165);
+      }
+      this.prevBoostKey = boostDown;
+
+      // Water drag & speed cap (momentarily raised during power-stroke glide)
       const drag = Math.exp(-BOAT_DRAG * dt);
       this.vx *= drag;
       this.vy *= drag;
       const speed = Math.hypot(this.vx, this.vy);
-      if (speed > BOAT_MAX_SPEED) {
-        const s = BOAT_MAX_SPEED / speed;
+      const maxSpeed = BOAT_MAX_SPEED + this.powerStrokeFlash * 85;
+      if (speed > maxSpeed) {
+        const s = maxSpeed / speed;
         this.vx *= s;
         this.vy *= s;
       }
@@ -458,6 +507,9 @@ export class Boat {
       this.canBoard = false;
     } else {
       this.steering = false;
+      this.prevBoostKey = false;
+      this.powerStrokeFlash = 0;
+      this.prevDipSubmerged = false;
       this.steerBlend = Math.max(0, this.steerBlend - dt * 6);
       this.vx *= Math.exp(-BOAT_DRAG * dt);
       this.vy *= Math.exp(-BOAT_DRAG * dt);
@@ -511,10 +563,10 @@ export class Boat {
       );
     }
 
-    this.updatePaddles(bob);
+    this.updatePaddles(bob, hooks);
   }
 
-  private updatePaddles(bob: number): void {
+  private updatePaddles(bob: number, hooks?: BoatWaterHooks): void {
     const show = this.occupied && this.steerBlend > 0.08;
     const targetTex = show ? this.rowingTexture : this.idleTexture;
     if (this.sprite.texture !== targetTex) {
@@ -526,6 +578,7 @@ export class Boat {
     if (!show) {
       this.nearBladeTip = null;
       this.farBladeTip = null;
+      this.prevDipSubmerged = false;
       return;
     }
 
@@ -578,6 +631,13 @@ export class Boat {
           y: farPivotY + Math.sin(farAngle) * (bladeReach * 0.85),
         }
       : null;
+
+    const justDipped = dip > 0.25 && !this.prevDipSubmerged;
+    this.prevDipSubmerged = dip > 0.25;
+    if (justDipped && this.steering) {
+      if (this.nearBladeTip) hooks?.onBladeSplash?.(this.nearBladeTip.x, this.nearBladeTip.y);
+      if (this.farBladeTip) hooks?.onBladeSplash?.(this.farBladeTip.x, this.farBladeTip.y);
+    }
   }
 
   /**
@@ -616,6 +676,21 @@ export class Boat {
           alpha: 0.28 + speedNorm * 0.26,
           cap: 'round',
         });
+      }
+
+      if (this.powerStrokeFlash > 0.05) {
+        for (const side of [-1, 1] as const) {
+          const wideEndX = bowX - dirX * (wakeLen * 1.25) + perpX * (spread * 1.55) * side;
+          const wideEndY = bowY - dirY * (wakeLen * 1.25) + perpY * (spread * 1.0) * side;
+          g.moveTo(bowX - dirX * 6, bowY - dirY * 3);
+          g.lineTo(wideEndX, wideEndY);
+          g.stroke({
+            color: PAL_INT.water.light,
+            width: 1.3,
+            alpha: this.powerStrokeFlash * 0.34,
+            cap: 'round',
+          });
+        }
       }
     }
 
