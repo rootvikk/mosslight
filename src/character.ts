@@ -107,6 +107,8 @@ export class Character {
   private prevSitKey = false;
   private prevHopKey = false;
   private lastTime = 0;
+  private idleLookTimer = 2.8;
+  private idleGlanceTimer = 0;
 
   constructor(frames: CharacterFrames, startX: number, startY: number) {
     this.frames = frames;
@@ -142,6 +144,17 @@ export class Character {
     this.waveTimer = WAVE_DURATION;
     this.facing = 'down-side';
     audio?.onWave?.();
+  }
+
+  /** Gently glances toward a nearby world event (e.g. startled animal) while idle or sitting. */
+  glanceAt(wx: number): void {
+    if (this.state !== 'idle' && this.state !== 'sit') return;
+    if (Math.abs(wx - this.x) > 10) {
+      this.flipX = wx < this.x;
+    }
+    if (this.state === 'idle' && this.facing === 'down') {
+      this.facing = 'down-side';
+    }
   }
 
   update(dt: number, t: number, input: Input, world: World, audio?: CharacterAudioHooks): void {
@@ -183,6 +196,8 @@ export class Character {
       }
       this.state = 'walk';
       this.waveTimer = 0;
+      this.idleGlanceTimer = 0;
+      this.idleLookTimer = 2.8;
 
       const len = Math.hypot(mx, my);
       const vx = (mx / len) * WALK_SPEED * dt;
@@ -225,6 +240,19 @@ export class Character {
         this.waveTimer -= dt;
         if (this.waveTimer <= 0) {
           this.state = 'idle';
+        }
+      } else if (this.state === 'idle' && this.hopTimer < 0) {
+        if (this.idleGlanceTimer > 0) {
+          this.idleGlanceTimer = Math.max(0, this.idleGlanceTimer - dt);
+        } else {
+          this.idleLookTimer -= dt;
+          if (this.idleLookTimer <= 0) {
+            this.idleLookTimer = 2.6 + Math.abs(Math.sin(t * 1.37)) * 2.8;
+            this.idleGlanceTimer = 0.85 + Math.abs(Math.cos(t * 1.13)) * 0.55;
+            if (Math.sin(t * 3.1) > 0.3) {
+              this.flipX = !this.flipX;
+            }
+          }
         }
       }
     }
@@ -382,10 +410,10 @@ export class Character {
       case 'up-side':
         return 'idle-back-3q';
       case 'down':
-        return 'idle-front';
+        return this.idleGlanceTimer > 0 ? 'idle-front-3q' : 'idle-front';
       case 'down-side':
       case 'side':
-        return 'idle-front-3q';
+        return this.idleGlanceTimer > 0 ? 'idle-front' : 'idle-front-3q';
     }
   }
 

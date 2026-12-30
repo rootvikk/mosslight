@@ -1,6 +1,7 @@
 import { Container, Graphics, Particle, ParticleContainer, Rectangle, Sprite, Texture, TilingSprite } from 'pixi.js';
 import { Rng, clamp, lerp } from './rng.ts';
 import { SpatialGrid } from './spatial.ts';
+import { sampleGust } from './wind.ts';
 import type { TimeLighting } from './timecycle.ts';
 import type { Bounds, Mote, World } from './types.ts';
 
@@ -312,6 +313,7 @@ export class MoteSystem {
   private fireflyContainer: Container | null = null;
   private glowContainer: Container | null = null;
   private gatherBlend = 0;
+  private readonly impulses: Array<{ x: number; y: number; radius: number; age: number; life: number }> = [];
 
   constructor(world: World) {
     const rng = new Rng(4242);
@@ -463,7 +465,19 @@ export class MoteSystem {
     return this.gatherBlend;
   }
 
+  /** Records a brief scatter impulse when the player hops or startles near fireflies. */
+  onDisturbance(wx: number, wy: number, radius = 95): void {
+    if (this.impulses.length >= 6) this.impulses.shift();
+    this.impulses.push({ x: wx, y: wy, radius, age: 0, life: 0.9 });
+  }
+
   update(dt: number, focus?: MoteFocus): void {
+    for (let i = this.impulses.length - 1; i >= 0; i--) {
+      this.impulses[i].age += dt;
+      if (this.impulses[i].age >= this.impulses[i].life) {
+        this.impulses.splice(i, 1);
+      }
+    }
     if (focus?.sitting && focus.chillFactor > 0.35) {
       this.gatherBlend += (1 - this.gatherBlend) * (1 - Math.exp(-dt * 0.7));
     } else if (this.gatherBlend > 0) {
@@ -537,6 +551,9 @@ export class MoteSystem {
     const fireflyFactor = lighting?.fireflyFactor ?? 1;
     const nightFactor = lighting?.nightFactor ?? 0;
     const gatherActive = this.gatherBlend > 0.005 && Boolean(focus);
+    const centerGust = sampleGust((b.left + b.right) * 0.5, (b.top + b.bottom) * 0.5, t);
+    const gustDx = centerGust.vx * 0.095;
+    const gustDy = centerGust.vy * 0.095;
 
     const visibleDust = this.dustGrid.queryBounds(b, 32, this.dustScratch);
     if (this.dustContainer) {
@@ -544,8 +561,8 @@ export class MoteSystem {
       const invTexHalf = 1 / (tex.width * 0.5);
       let dustIdx = 0;
       for (const m of visibleDust) {
-        const x = m.x + Math.sin(t * m.speed + m.phase) * m.drift;
-        const y = m.y + Math.cos(t * m.speed * 0.7 + m.phase) * m.drift * 0.6;
+        const x = m.x + Math.sin(t * m.speed + m.phase) * m.drift + gustDx;
+        const y = m.y + Math.cos(t * m.speed * 0.7 + m.phase) * m.drift * 0.6 + gustDy;
         if (x < b.left || x > b.right || y < b.top || y > b.bottom) continue;
         const a = clamp(0.16 + 0.16 * Math.sin(t * m.speed * 2 + m.phase), 0, 0.4) * (0.45 + 0.55 * pollenFactor);
         if (a < 0.01) continue;
@@ -597,8 +614,8 @@ export class MoteSystem {
       const kindScale = m.kind === 'firefly' ? 0.25 + 1.35 * fireflyFactor : pollenFactor;
       if (kindScale < 0.03) continue;
 
-      let x = m.x + Math.sin(t * m.speed + m.phase) * m.drift;
-      let y = m.y + Math.cos(t * m.speed * 0.75 + m.phase * 1.3) * m.drift * 0.65;
+      let x = m.x + Math.sin(t * m.speed + m.phase) * m.drift + (m.kind === 'pollen' ? gustDx * 0.85 : 0);
+      let y = m.y + Math.cos(t * m.speed * 0.75 + m.phase * 1.3) * m.drift * 0.65 + (m.kind === 'pollen' ? gustDy * 0.85 : 0);
       if (gatherActive && focus && m.kind === 'firefly') {
         const gathered = this.gatherAroundFocus(x, y, 0, 0, t, m.phase, m.speed, focus, 400, 52, 58, 0.6);
         x = gathered.x;
@@ -651,6 +668,21 @@ export class MoteSystem {
           vx = gathered.vx;
           vy = gathered.vy;
         }
+        let impulseFlare = 0;
+        if (this.impulses.length > 0) {
+          for (let k = 0; k < this.impulses.length; k++) {
+            const imp = this.impulses[k];
+            const dx = x - imp.x;
+            const dy = y - imp.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq >= imp.radius * imp.radius) continue;
+            const d = Math.sqrt(dSq) || 1;
+            const env = Math.sin((imp.age / imp.life) * Math.PI) * (1 - d / imp.radius);
+            x += (dx / d) * env * 22;
+            y += (dy / d) * env * 16 - env * 6;
+            impulseFlare = Math.max(impulseFlare, env * 0.55);
+          }
+        }
         if (x < b.left - 32 || x > b.right + 32 || y < b.top - 32 || y > b.bottom + 32) continue;
 
         // Asymmetric lightning-bug flash: quick blink on, soft linger, fade to dim ember.
@@ -663,7 +695,7 @@ export class MoteSystem {
         } else {
           flash = 0.08 + 0.06 * Math.sin(t * 2 + bug.phase);
         }
-        const intensity = flash * fireflyFactor;
+        const intensity = clamp(flash + impulseFlare, 0, 1.2) * fireflyFactor;
         if (intensity < 0.04) continue;
 
         const baseScale = 0.1 + (bug.r - 1.8) * 0.03;

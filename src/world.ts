@@ -381,6 +381,27 @@ interface PlacedItem {
   scale: number;
 }
 
+function nearestPointOnPoints(pts: readonly Vec2[], target: Vec2): Vec2 {
+  let bestPt = pts[0];
+  let bestD2 = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy || 1;
+    const t = clamp(((target.x - a.x) * dx + (target.y - a.y) * dy) / len2, 0, 1);
+    const px = a.x + dx * t;
+    const py = a.y + dy * t;
+    const d2 = (px - target.x) * (px - target.x) + (py - target.y) * (py - target.y);
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestPt = { x: px, y: py };
+    }
+  }
+  return bestPt;
+}
+
 function buildDirtPaths(river: River, mask: WaterMask, rng: Rng): DirtPath[] {
   const wobble = makeSimplexNoise(7331);
   const makeWindingPath = (waypoints: Vec2[], width: number): DirtPath => {
@@ -395,7 +416,7 @@ function buildDirtPaths(river: River, mask: WaterMask, rng: Rng): DirtPath[] {
       const len = Math.hypot(dx, dy) || 1;
       const nx = -dy / len;
       const ny = dx / len;
-      // Taper wobble near endpoints so bank approaches align cleanly
+      // Taper wobble near endpoints so bank approaches and junctions align cleanly
       const endFade = Math.min(i / 10, (raw.length - 1 - i) / 10, 1);
       const offset = (fbm(wobble, p.x * 0.0022, p.y * 0.0022, 2) - 0.5) * 95 * endFade;
       const px = clamp(p.x + nx * offset, 120, WORLD_W - 120);
@@ -427,9 +448,11 @@ function buildDirtPaths(river: River, mask: WaterMask, rng: Rng): DirtPath[] {
     44 + rng.range(-3, 3)
   );
 
+  // Snap fork start onto westMain's wobbled centerline so the junction merges cleanly
+  const westFork = nearestPointOnPoints(westMain.points, { x: 2150, y: 3420 });
   const westNorthSpur = makeWindingPath(
     [
-      { x: 2150, y: 3420 },
+      westFork,
       { x: 1750, y: 2780 },
       { x: 1180, y: 2280 },
       { x: 760, y: 1750 },
@@ -449,9 +472,11 @@ function buildDirtPaths(river: River, mask: WaterMask, rng: Rng): DirtPath[] {
     44
   );
 
+  // Snap fork start onto eastMain's wobbled centerline so the junction merges cleanly
+  const eastFork = nearestPointOnPoints(eastMain.points, { x: 3920, y: 3060 });
   const eastSouthSpur = makeWindingPath(
     [
-      { x: 3920, y: 3060 },
+      eastFork,
       { x: 4480, y: 3380 },
       { x: 5180, y: 3920 },
       { x: 5620, y: 4680 },

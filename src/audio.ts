@@ -352,10 +352,11 @@ export class AudioManager {
     this.playTone(783.99, now + 0.06, 0.22, 0.07, 'sine');
   }
 
-  playBirdReply(daylightFactor = 1): void {
+  playBirdReply(daylightFactor = 1, pitchScale = 1): void {
     if (!this.canPlaySfx() || !this.ctx || daylightFactor < 0.18) return;
     const base = this.ctx.currentTime + 0.22;
-    const baseFreq = 1850 + Math.random() * 650;
+    const clampedPitch = Math.max(0.75, Math.min(1.35, pitchScale));
+    const baseFreq = (1850 + Math.random() * 650) * clampedPitch;
     const vol = 0.042 * Math.min(1, 0.35 + daylightFactor * 0.65);
     for (let i = 0; i < 2; i++) {
       const t = base + i * 0.13;

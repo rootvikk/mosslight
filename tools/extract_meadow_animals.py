@@ -56,6 +56,14 @@ SHEETS = {
         "pad_top": 14,
         "pad_bottom": 6,
     },
+    "duck": {
+        "src": RAW_DIR / "marsh-duck-sheet.png",
+        "frames": ["idle", "waddle-1", "waddle-2", "swim"],
+        "target_idle_h": 82,
+        "pad_x": 16,
+        "pad_top": 14,
+        "pad_bottom": 6,
+    },
 }
 
 

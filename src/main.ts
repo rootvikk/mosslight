@@ -16,6 +16,7 @@ import { WaterLife } from './water.ts';
 import { WildlifeSystem } from './wildlife.ts';
 import { loadMeadowAnimalFrames, MeadowAnimalSystem } from './meadowAnimals.ts';
 import { loadWoodsAnimalFrames, WoodsAnimalSystem } from './woodsAnimals.ts';
+import { loadMarshAnimalFrames, MarshAnimalSystem } from './marshAnimals.ts';
 import {
   createCloudShadowLayer,
   createMushroomGlowLayer,
@@ -165,6 +166,7 @@ async function boot(): Promise<void> {
     fireflyFrames,
     meadowAnimalFrames,
     woodsAnimalFrames,
+    marshAnimalFrames,
   ] = await Promise.all([
     buildSprites(),
     loadBoatSprites(),
@@ -173,6 +175,7 @@ async function boot(): Promise<void> {
     loadFireflyFrames(),
     loadMeadowAnimalFrames(),
     loadWoodsAnimalFrames(),
+    loadMarshAnimalFrames(),
   ]);
   const riverRatio = world.river.center.length / 220;
   const sparkles = sampleSparkles(world, new Rng(555), Math.round(1800 * riverRatio));
@@ -182,9 +185,26 @@ async function boot(): Promise<void> {
   const rippleRng = new Rng(31337);
   const ripples: Ripple[] = [];
   let rippleTimer = 0.6;
+  const spawnRippleAt = (i: number, u: number, size = 14, drift = 0.75): void => {
+    if (ripples.length >= 24) ripples.shift();
+    ripples.push({
+      i,
+      u,
+      age: 0,
+      life: rippleRng.range(1.8, 2.8),
+      size,
+      drift,
+    });
+  };
+  const spawnWorldRipple = (rx: number, ry: number, size = 12, drift = 0.6): void => {
+    const rc = nearestRiverCoords(world.river, rx, ry);
+    spawnRippleAt(rc.i, rc.u, size, drift);
+  };
   const wind = new WindSystem();
   const waterLife = new WaterLife(world);
-  const wildlife = new WildlifeSystem(world);
+  const wildlife = new WildlifeSystem(world, {
+    onWaterRipple: spawnWorldRipple,
+  });
   const moteSystem = new MoteSystem(world);
   const timeCycle = new TimeCycle({ dayDuration: 300, startPhase: 'morning' });
   const advanceTimePhase = (): void => {
@@ -630,29 +650,101 @@ const character = new Character(charFrames, world.start.x, world.start.y);
 propsContainer.addChild(character.shadow);
 propsContainer.addChild(character.sprite);
 
+const rustleFoliageAt = (rx: number, ry: number, intensity: number, brushOnly = false): void => {
+  for (const node of propGrid.queryRadius(rx, ry, 46)) {
+    const react = FOLIAGE_REACT[node.prop.type];
+    if (!react) continue;
+    const rad = Math.max(react.minRadius, react.radius * node.prop.scale) * (brushOnly ? 0.85 : 1.05);
+    const dx = node.prop.x - rx;
+    const dy = (node.prop.y - ry) * 1.25;
+    if (dx * dx + dy * dy > rad * rad) continue;
+    const pushX = dx >= 0 ? 0.45 : -0.45;
+    pokePropNode(node, pushX, intensity, false, wind, audio, !brushOnly);
+  }
+};
+
+const brushLilyAt = (wx: number, wy: number, intensity: number): void => {
+  for (const node of propGrid.queryRadius(wx, wy, 52)) {
+    if (node.prop.type !== 'lily') continue;
+    const reach = 24 * node.prop.scale + 22;
+    const dx = node.prop.x - wx;
+    const dy = node.prop.y - wy;
+    if (dx * dx + dy * dy > reach * reach) continue;
+    const pushX = dx >= 0 ? 0.45 : -0.45;
+    node.squashVel -= 1.35 * intensity;
+    node.bendVel += pushX * 0.65 * intensity;
+    node.submerge = Math.max(node.submerge, 0.14 * intensity);
+    node.submergeHold = Math.max(node.submergeHold, 0.16);
+  }
+};
+
+const canHearAt = (x: number, y: number, maxDist = 420): boolean =>
+  Math.hypot(x - cam.x, y - cam.y) <= maxDist;
+let lastAnimalRustleAt = 0;
+let lastAnimalSplashAt = 0;
+
+const onAnimalRustleSound = (x: number, y: number): void => {
+  const now = performance.now() / 1000;
+  if (canHearAt(x, y, 360) && now - lastAnimalRustleAt > 0.35) {
+    lastAnimalRustleAt = now;
+    audio.playFoliageRustle();
+  }
+};
+
+const notifyAnimalDisturbance = (
+  source: 'meadow' | 'woods' | 'marsh',
+  x: number,
+  y: number,
+  radius: number
+): void => {
+  const daylight = timeCycle.sample().daylightFactor;
+  if (source !== 'meadow') meadowAnimals.onDisturbance(x, y, radius, daylight);
+  if (source !== 'woods') woodsAnimals.onDisturbance(x, y, radius);
+  if (source !== 'marsh') marshAnimals.onDisturbance(x, y, radius);
+  wildlife.onDisturbance(x, y, radius * 0.72, daylight);
+  if (Math.hypot(x - character.x, y - character.y) < 170) {
+    character.glanceAt(x);
+  }
+};
+
 const meadowAnimals = new MeadowAnimalSystem(world, meadowAnimalFrames, propsContainer, {
-  onBirdFlutter: (_x, _y, daylight) => {
-    if (daylight >= 0.25) {
-      audio.playBirdReply(daylight * 0.7);
+  onBirdFlutter: (x, y, daylight, pitchScale) => {
+    if (daylight >= 0.25 && canHearAt(x, y, 420)) {
+      audio.playBirdReply(daylight * 0.7, pitchScale);
     }
   },
-  onRustleFoliage: (rx, ry, intensity) => {
-    for (const node of propGrid.queryRadius(rx, ry, 44)) {
-      if (!FOLIAGE_REACT[node.prop.type]) continue;
-      const pushX = node.prop.x >= rx ? 0.45 : -0.45;
-      pokePropNode(node, pushX, intensity, false, wind, audio);
-    }
-  },
+  onRustleFoliage: rustleFoliageAt,
+  onFoliageRustleSound: onAnimalRustleSound,
+  onDustPuff: (x, y, count) => wind.spawnPuff(x, y, count ?? 3, 'dust'),
+  onStepPrint: (x, y, angle, sizeScale) => stampAnimalFootprint(x, y, angle, sizeScale),
+  onStartle: (x, y, radius) => notifyAnimalDisturbance('meadow', x, y, radius),
 });
 
 const woodsAnimals = new WoodsAnimalSystem(world, woodsAnimalFrames, propsContainer, {
-  onRustleFoliage: (rx, ry, intensity) => {
-    for (const node of propGrid.queryRadius(rx, ry, 44)) {
-      if (!FOLIAGE_REACT[node.prop.type]) continue;
-      const pushX = node.prop.x >= rx ? 0.45 : -0.45;
-      pokePropNode(node, pushX, intensity, false, wind, audio);
+  onRustleFoliage: rustleFoliageAt,
+  onFoliageRustleSound: onAnimalRustleSound,
+  onDustPuff: (x, y, count) => wind.spawnPuff(x, y, count ?? 3, 'dust'),
+  onStepPrint: (x, y, angle, sizeScale) => stampAnimalFootprint(x, y, angle, sizeScale),
+  onStartle: (x, y, radius) => notifyAnimalDisturbance('woods', x, y, radius),
+});
+
+const marshAnimals = new MarshAnimalSystem(world, marshAnimalFrames, propsContainer, {
+  onWaterRipple: spawnWorldRipple,
+  onWaterSplash: (x, y, count, intensity) => {
+    wind.spawnPuff(x, y - 2, count ?? 4, 'splash');
+    waterLife.disturbFishNear(x, y, performance.now() / 1000, 95);
+    const now = performance.now() / 1000;
+    if ((intensity ?? 0.5) >= 0.5 && canHearAt(x, y, 380) && now - lastAnimalSplashAt > 0.45) {
+      lastAnimalSplashAt = now;
+      audio.playWaterPlink();
     }
   },
+  onSwimWake: (x, y, hx, hy, sizeScale) => waterLife.addSwimWake(x, y, hx, hy, sizeScale),
+  onRustleFoliage: rustleFoliageAt,
+  onFoliageRustleSound: onAnimalRustleSound,
+  onBrushLily: brushLilyAt,
+  onStepPrint: (x, y, angle, sizeScale) => stampAnimalFootprint(x, y, angle, sizeScale),
+  onStartle: (x, y, radius) => notifyAnimalDisturbance('marsh', x, y, radius),
 });
 
 const cloudShadows = createCloudShadowLayer(world);
@@ -986,7 +1078,8 @@ function pokePropNode(
   intensity: number,
   playSound: boolean,
   wind: WindSystem,
-  audio: AudioManager
+  audio: AudioManager,
+  spawnParticles = true
 ): void {
   const p = node.prop;
   const react = FOLIAGE_REACT[p.type];
@@ -1000,7 +1093,7 @@ function pokePropNode(
   if (p.type === 'tree') {
     node.bendVel += pushX * 0.85 * intensity;
     node.rustle = Math.max(node.rustle, 0.45 * intensity);
-    wind.spawnRustle(p.x, p.y - 72 * p.scale, 3, 0.12);
+    if (spawnParticles) wind.spawnRustle(p.x, p.y - 72 * p.scale, 3, 0.12);
     if (playSound) audio.playFoliageRustle();
     return;
   }
@@ -1009,6 +1102,7 @@ function pokePropNode(
   node.bendVel += pushX * react.bendStrength * 6.5 * intensity;
   node.squashVel += react.squashImpulse * 10 * intensity;
   node.rustle = Math.max(node.rustle, 0.75 * intensity);
+  if (!spawnParticles) return;
   if (p.type === 'mushroom') {
     wind.spawnPuff(p.x, p.y - 14 * p.scale, 5, 'spore');
   } else if (react.rustleLeaves > 0) {
@@ -1234,18 +1328,6 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     return false;
   };
 
-  const spawnRippleAt = (i: number, u: number, size = 14, drift = 0.75): void => {
-    if (ripples.length >= 24) ripples.shift();
-    ripples.push({
-      i,
-      u,
-      age: 0,
-      life: rippleRng.range(1.8, 2.8),
-      size,
-      drift,
-    });
-  };
-
   const pathGrid = new SpatialGrid<{ x: number; y: number; r: number }>(256);
   if (world.paths) {
     for (const p of world.paths) {
@@ -1278,10 +1360,24 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     angle: number;
     age: number;
     life: number;
+    scale?: number;
   }
   const footprints: Footprint[] = [];
   let footprintSide = 1;
   let footprintsHadContent = false;
+
+  const stampAnimalFootprint = (x: number, y: number, angle: number, sizeScale: number): void => {
+    if (!isOnDirtPath(x, y)) return;
+    if (footprints.length >= 84) footprints.shift();
+    footprints.push({
+      x,
+      y: y - 1,
+      angle,
+      age: 0,
+      life: 3.4,
+      scale: clamp(0.45 * sizeScale, 0.34, 0.65),
+    });
+  };
 
   const updateFootprints = (dt: number): void => {
     if (footprints.length === 0) {
@@ -1305,21 +1401,23 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       if (fp.x < b.left - 16 || fp.x > b.right + 16 || fp.y < b.top - 16 || fp.y > b.bottom + 16) {
         continue;
       }
-      const alpha = (1 - fp.age / fp.life) * 0.22;
+      const s = fp.scale ?? 1;
+      const alpha = (1 - fp.age / fp.life) * (s < 1 ? 0.17 : 0.22);
       const cos = Math.cos(fp.angle);
       const sin = Math.sin(fp.angle);
       // Soft tiny rotated paw print matching the muted dirt palette
-      g.ellipse(fp.x, fp.y, 2.4, 1.5);
+      g.ellipse(fp.x, fp.y, 2.4 * s, 1.5 * s);
       g.fill({ color: PAL_INT.dirt.dark, alpha });
-      g.circle(fp.x + cos * 1.4 - sin * 0.9, fp.y + sin * 1.4 + cos * 0.9, 0.85);
+      g.circle(fp.x + (cos * 1.4 - sin * 0.9) * s, fp.y + (sin * 1.4 + cos * 0.9) * s, 0.85 * s);
       g.fill({ color: PAL_INT.inkSoft, alpha: alpha * 0.55 });
     }
   };
 
   const characterAudio = {
     onStep: (x: number, y: number): void => {
-      audio.playFootstep('grass');
-      if (isOnDirtPath(x, y)) {
+      const onPath = isOnDirtPath(x, y);
+      audio.playFootstep(onPath && !isNearRiverBank(x, y, 16) ? 'wood' : 'grass');
+      if (onPath) {
         const speed = Math.hypot(character.vx, character.vy);
         const angle = speed > 5 ? Math.atan2(character.vy, character.vx) : 0;
         const sideOffset = footprintSide * 3.2;
@@ -1343,6 +1441,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       }
       meadowAnimals.onPlayerWave(character.x, character.y, daylight);
       woodsAnimals.onPlayerWave(character.x, character.y, daylight);
+      marshAnimals.onPlayerWave(character.x, character.y, daylight);
 
       for (const node of propGrid.queryRadius(character.x, character.y, 130)) {
         const p = node.prop;
@@ -1396,6 +1495,14 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       if (!nearBank && !hasMushroom) {
         wind.spawnPuff(x, y - 2, 4, 'dust');
       }
+
+      const daylight = timeCycle.sample().daylightFactor;
+      const landRad = nearBank ? 135 : 105;
+      meadowAnimals.onDisturbance(x, y, landRad, daylight);
+      woodsAnimals.onDisturbance(x, y, landRad);
+      marshAnimals.onDisturbance(x, y, nearBank ? 145 : landRad);
+      wildlife.onDisturbance(x, y, 85, daylight);
+      moteSystem.onDisturbance(x, y, 95);
     },
   };
 
@@ -1416,6 +1523,9 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     if (woodsAnimals.onTapWorld(wx, wy, lighting.daylightFactor)) {
       return;
     }
+    if (marshAnimals.onTapWorld(wx, wy, lighting.daylightFactor)) {
+      return;
+    }
 
     if (world.mask.at(wx, wy)) {
       const rc = nearestRiverCoords(world.river, wx, wy);
@@ -1423,6 +1533,8 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       spawnRippleAt(rc.i, rc.u, 9, 0.9);
       audio.playWaterPlink();
       waterLife.disturbFishNear(wx, wy, t, 140);
+      marshAnimals.onDisturbance(wx, wy, 120);
+      wildlife.onDisturbance(wx, wy, 90, lighting.daylightFactor);
 
       for (const node of propGrid.queryRadius(wx, wy, 48)) {
         const p = node.prop;
@@ -1450,6 +1562,10 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     if (bestNode) {
       const pushX = bestNode.prop.x >= wx ? 0.85 : -0.85;
       pokePropNode(bestNode, pushX, 1.0, true, wind, audio);
+      meadowAnimals.onDisturbance(wx, wy, 105, lighting.daylightFactor);
+      woodsAnimals.onDisturbance(wx, wy, 105);
+      wildlife.onDisturbance(wx, wy, 80, lighting.daylightFactor);
+      moteSystem.onDisturbance(wx, wy, 90);
     }
   }
 
@@ -1482,6 +1598,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
   let booted = false;
   let lastOverlayRenderAt = 0;
   let wasReleaseActive = false;
+  let walkWildlifePulse = 0;
 
   app.ticker.add((ticker) => {
     const dt = Math.min(0.05, ticker.deltaMS / 1000);
@@ -1515,7 +1632,11 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       const boatHooks = {
         onRipple: (i: number, u: number, size: number, drift: number) => spawnRippleAt(i, u, size, drift),
         onDisturbFish: (x: number, y: number, rad: number) => waterLife.disturbFishNear(x, y, t, rad),
-        onRowStroke: () => audio.playWaterPlink(),
+        onRowStroke: (bx: number, by: number) => {
+          audio.playWaterPlink();
+          marshAnimals.onDisturbance(bx, by, 145);
+          wildlife.onDisturbance(bx, by, 95, timeCycle.sample().daylightFactor);
+        },
       };
       const boardAllowed = getActiveBoat() === null && !releaseDirBefore;
       for (const boatItem of boats) {
@@ -1647,21 +1768,48 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     }
 
     updateRipples(dt);
-    waterLife.update(dt);
-    wind.update(dt, t, cam.bounds());
+    const viewNow = cam.bounds();
+    waterLife.update(dt, t, viewNow, (rx, ry) => spawnWorldRipple(rx, ry, 6.5, 0.45));
+    wind.update(dt, t, viewNow);
     moteSystem.update(dt, sitFocus);
-    wildlife.update(dt, t, cam.bounds(), {
+    if (mode === 'playing' && character.state === 'walk') {
+      walkWildlifePulse -= dt;
+      if (walkWildlifePulse <= 0) {
+        walkWildlifePulse = 0.16;
+        wildlife.onDisturbance(character.x, character.y, 44, lighting.daylightFactor);
+      }
+    }
+    wildlife.update(dt, t, viewNow, {
       ...sitFocus,
       daylightFactor: lighting.daylightFactor,
     });
-    meadowAnimals.update(dt, cam.bounds(), {
-      ...sitFocus,
-      daylightFactor: lighting.daylightFactor,
-    });
-    woodsAnimals.update(dt, cam.bounds(), {
-      ...sitFocus,
-      daylightFactor: lighting.daylightFactor,
-    });
+    meadowAnimals.update(
+      dt,
+      viewNow,
+      {
+        ...sitFocus,
+        daylightFactor: lighting.daylightFactor,
+      },
+      t
+    );
+    woodsAnimals.update(
+      dt,
+      viewNow,
+      {
+        ...sitFocus,
+        daylightFactor: lighting.daylightFactor,
+      },
+      t
+    );
+    marshAnimals.update(
+      dt,
+      viewNow,
+      {
+        ...sitFocus,
+        daylightFactor: lighting.daylightFactor,
+      },
+      t
+    );
     cloudShadows.update(dt, t, lighting.cloudAlpha);
 
     updateFootprints(dt);
@@ -1699,6 +1847,9 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     },
     get woodsAnimals() {
       return woodsAnimals.getSnapshot();
+    },
+    get marshAnimals() {
+      return marshAnimals.getSnapshot();
     },
     get fireflyMinigame() {
       return fireflyMinigame?.getSnapshot() ?? null;

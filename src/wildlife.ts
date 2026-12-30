@@ -1,4 +1,5 @@
 import type { Graphics } from 'pixi.js';
+import { sampleLogNormal } from './animalUtils.ts';
 import { PAL_INT } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
 import { riverPoint } from './world.ts';
@@ -11,6 +12,10 @@ export interface WildlifeFocus {
   sitting: boolean;
   chillFactor: number;
   daylightFactor?: number;
+}
+
+export interface WildlifeCallbacks {
+  onWaterRipple?: (x: number, y: number, size: number, drift: number) => void;
 }
 
 type ButterflyState = 'flying' | 'perched';
@@ -60,6 +65,7 @@ interface Dragonfly {
   hoverTimer: number;
   angle: number;
   wingPhase: number;
+  wingRate: number;
   size: number;
   bodyColor: number;
   hoverAnchorX: number;
@@ -72,10 +78,13 @@ interface Bird {
   y: number;
   vx: number;
   vy: number;
+  speed: number;
   angle: number;
+  turnRate: number;
   altitude: number;
   size: number;
   flapPhase: number;
+  flapRate: number;
   flapCycleTimer: number;
   flapping: boolean;
   color: number;
@@ -108,23 +117,30 @@ const CURIOUS_PERCH_OFFSETS: ReadonlyArray<readonly [number, number]> = [
  */
 export class WildlifeSystem {
   private readonly rng = new Rng(7331);
+  private readonly world: World;
   private readonly river: River;
   private readonly worldW: number;
   private readonly worldH: number;
+  private readonly callbacks: WildlifeCallbacks;
   private readonly flowers: Vec2[] = [];
   private readonly bushes: Vec2[] = [];
   private readonly lilies: Vec2[] = [];
+  private readonly mushrooms: Vec2[] = [];
 
   private readonly butterflies: Butterfly[] = [];
   private readonly dragonflies: Dragonfly[] = [];
   private readonly birds: Bird[] = [];
   private birdSpawnTimer = 1.8;
   private curiousTimer = 0.6;
+  private lastDaylight = 1;
+  private lastFocus: WildlifeFocus | undefined;
 
-  constructor(world: World) {
+  constructor(world: World, callbacks: WildlifeCallbacks = {}) {
+    this.world = world;
     this.river = world.river;
     this.worldW = world.W;
     this.worldH = world.H;
+    this.callbacks = callbacks;
 
     for (const p of world.props) {
       if (p.type === 'flower') {
@@ -133,6 +149,8 @@ export class WildlifeSystem {
         this.bushes.push({ x: p.x, y: p.y - 16 * p.scale });
       } else if (p.type === 'lily') {
         this.lilies.push({ x: p.x, y: p.y });
+      } else if (p.type === 'mushroom') {
+        this.mushrooms.push({ x: p.x, y: p.y - 10 * p.scale });
       }
     }
 
@@ -142,12 +160,63 @@ export class WildlifeSystem {
     this.initDragonflies(Math.max(1, Math.round(6 * riverRatio)));
   }
 
+  private pickNightLightTarget(fromX: number, fromY: number, focus?: WildlifeFocus): Vec2 | null {
+    let best: Vec2 | null = null;
+    let bestDist = 460;
+
+    if (this.world.lanterns) {
+      for (const l of this.world.lanterns) {
+        const lx = l.x + 22;
+        const ly = l.y - 52;
+        const d = Math.hypot(lx - fromX, ly - fromY);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { x: lx, y: ly };
+        }
+      }
+    }
+
+    if (focus && Math.hypot(focus.x - fromX, focus.y - 24 - fromY) < bestDist) {
+      best = { x: focus.x, y: focus.y - 24 };
+      bestDist = Math.hypot(best.x - fromX, best.y - fromY);
+    }
+
+    if (!best && this.mushrooms.length > 0) {
+      for (let k = 0; k < 10; k++) {
+        const m = this.mushrooms[Math.floor(this.rng.range(0, this.mushrooms.length))];
+        const d = Math.hypot(m.x - fromX, m.y - fromY);
+        if (d < bestDist) {
+          bestDist = d;
+          best = m;
+        }
+      }
+    }
+
+    if (!best) return null;
+    const ang = this.rng.range(0, Math.PI * 2);
+    const rad = this.rng.range(10, 38);
+    return {
+      x: clamp(best.x + Math.cos(ang) * rad, 40, this.worldW - 40),
+      y: clamp(best.y + Math.sin(ang) * rad * 0.72, 40, this.worldH - 40),
+    };
+  }
+
   private pickNearbyPerch(
     fromX: number,
     fromY: number,
     homeX: number,
     homeY: number,
+    isMoth = false,
+    daylightFactor = 1,
+    focus?: WildlifeFocus
   ): { pt: Vec2; isFlower: boolean } {
+    if (isMoth && daylightFactor < 0.55 && this.rng.chance(0.74)) {
+      const lit = this.pickNightLightTarget(fromX, fromY, focus);
+      if (lit) {
+        return { pt: lit, isFlower: false };
+      }
+    }
+
     const preferFlower = this.flowers.length > 0 && (this.bushes.length === 0 || this.rng.chance(0.68));
     const pool = preferFlower ? this.flowers : this.bushes;
 
@@ -225,14 +294,50 @@ export class WildlifeSystem {
     b.cx = (b.sx + b.tx) * 0.5 + nx * curve;
     b.cy = (b.sy + b.ty) * 0.5 + ny * curve - this.rng.range(10, 32);
     b.u = 0;
-    b.flightDuration = clamp(dist / this.rng.range(speedRange[0], speedRange[1]), 0.7, 7.5);
+    const sizeSpeed = Math.pow(b.size / 4.3, 0.22);
+    b.flightDuration = clamp(dist / (this.rng.range(speedRange[0], speedRange[1]) * sizeSpeed), 0.7, 7.5);
     b.state = 'flying';
   }
 
   private assignButterflyFlight(b: Butterfly): void {
     b.greetTimer = 0;
-    const next = this.pickNearbyPerch(b.x, b.y, b.homeX, b.homeY);
+    const next = this.pickNearbyPerch(
+      b.x,
+      b.y,
+      b.homeX,
+      b.homeY,
+      b.isMoth,
+      this.lastDaylight,
+      this.lastFocus
+    );
     this.startButterflyFlight(b, next.pt.x, next.pt.y, next.isFlower, false);
+  }
+
+  /**
+   * Gently scatters perched butterflies/moths and hovering dragonflies near a
+   * world disturbance (player hop, boat oar stroke, water splash, or bolting critter).
+   */
+  onDisturbance(wx: number, wy: number, radius: number, daylightFactor = 1): void {
+    const rSq = radius * radius;
+    for (const b of this.butterflies) {
+      if (!b.isMoth && daylightFactor < 0.2) continue;
+      if (b.state !== 'perched' || b.visitingPlayer) continue;
+      const dx = b.x - wx;
+      const dy = b.y - wy;
+      if (dx * dx + dy * dy <= rSq) {
+        this.assignButterflyFlight(b);
+      }
+    }
+    if (daylightFactor >= 0.3) {
+      for (const d of this.dragonflies) {
+        if (d.state !== 'hovering') continue;
+        const dx = d.x - wx;
+        const dy = d.y - wy;
+        if (dx * dx + dy * dy <= rSq) {
+          this.assignDragonflyFlight(d);
+        }
+      }
+    }
   }
 
   /**
@@ -346,6 +451,9 @@ export class WildlifeSystem {
         const initial = this.pickNearbyPerch(cellX, cellY, cellX, cellY);
 
         const swatch = this.rng.pick(BUTTERFLY_COLORS);
+        const size = swatch.moth
+          ? sampleLogNormal(this.rng, 3.75, 0.16, 2.9, 4.9)
+          : sampleLogNormal(this.rng, 4.35, 0.18, 3.2, 5.8);
         const b: Butterfly = {
           x: initial.pt.x,
           y: initial.pt.y,
@@ -363,8 +471,8 @@ export class WildlifeSystem {
           perchTimer: 0,
           angle: this.rng.range(0, Math.PI * 2),
           flapPhase: this.rng.range(0, Math.PI * 2),
-          flapSpeed: this.rng.range(12, 18),
-          size: swatch.moth ? this.rng.range(3.2, 4.4) : this.rng.range(3.6, 5.2),
+          flapSpeed: this.rng.range(13, 17.5) * Math.sqrt(4.3 / size),
+          size,
           color: swatch.fill,
           accent: swatch.accent,
           isMoth: swatch.moth,
@@ -380,6 +488,21 @@ export class WildlifeSystem {
   }
 
   private pickRiverTarget(fromX: number, fromY: number, homeIdx: number): { pt: Vec2; nearLily: boolean } {
+    if (this.dragonflies.length > 1 && this.rng.chance(0.18)) {
+      for (const other of this.dragonflies) {
+        const d = Math.hypot(other.x - fromX, other.y - fromY);
+        if (d > 24 && d < 165) {
+          return {
+            pt: {
+              x: other.x + this.rng.range(-18, 18),
+              y: other.y + this.rng.range(-14, 14),
+            },
+            nearLily: false,
+          };
+        }
+      }
+    }
+
     if (this.lilies.length > 0 && this.rng.chance(0.5)) {
       let best: Vec2 | null = null;
       let bestScore = Infinity;
@@ -436,7 +559,8 @@ export class WildlifeSystem {
     d.cx = (d.sx + d.tx) * 0.5 + nx * arc;
     d.cy = (d.sy + d.ty) * 0.5 + ny * arc;
     d.u = 0;
-    d.flightDuration = clamp(dist / this.rng.range(175, 290), 0.45, 2.4);
+    const sizeSpeed = Math.pow(d.size / 6.1, 0.2);
+    d.flightDuration = clamp(dist / (this.rng.range(175, 290) * sizeSpeed), 0.45, 2.4);
     d.state = 'darting';
   }
 
@@ -451,6 +575,7 @@ export class WildlifeSystem {
         n - 3,
       );
       const p = riverPoint(this.river, homeIdx, this.rng.range(0.25, 0.75));
+      const size = sampleLogNormal(this.rng, 6.1, 0.17, 4.5, 8.2);
       const d: Dragonfly = {
         x: p.x,
         y: p.y,
@@ -467,7 +592,8 @@ export class WildlifeSystem {
         hoverTimer: 0,
         angle: this.rng.range(0, Math.PI * 2),
         wingPhase: this.rng.range(0, Math.PI * 2),
-        size: this.rng.range(5.2, 7.2),
+        wingRate: 44 * Math.sqrt(6.1 / size),
+        size,
         bodyColor: this.rng.pick(DRAGONFLY_COLORS),
         hoverAnchorX: p.x,
         hoverAnchorY: p.y,
@@ -506,26 +632,48 @@ export class WildlifeSystem {
       baseAng = -Math.PI * 0.5 + this.rng.range(-0.48, 0.48);
     }
 
-    const speed = this.rng.range(105, 165);
-    const vx = Math.cos(baseAng) * speed;
-    const vy = Math.sin(baseAng) * speed;
+    const size = sampleLogNormal(this.rng, 13.2, 0.18, 9.5, 19.0);
+    const sizeRatio = size / 13.2;
+    const speed = this.rng.range(105, 165) * Math.pow(sizeRatio, 0.24);
+    const turnRate = this.rng.range(-0.075, 0.075);
+    const flockCount = this.birds.length === 0 && this.rng.chance(0.38) ? this.rng.int(2, 3) : 1;
+    const perpX = -Math.sin(baseAng);
+    const perpY = Math.cos(baseAng);
+    const fwdX = Math.cos(baseAng);
+    const fwdY = Math.sin(baseAng);
 
-    this.birds.push({
-      x,
-      y,
-      vx,
-      vy,
-      angle: baseAng,
-      altitude: this.rng.range(54, 92),
-      size: this.rng.range(11, 16),
-      flapPhase: this.rng.range(0, Math.PI * 2),
-      flapCycleTimer: this.rng.range(1.2, 2.8),
-      flapping: this.rng.chance(0.65),
-      color: this.rng.chance(0.5) ? PAL_INT.inkSoft : 0x4e463b,
-    });
+    for (let k = 0; k < flockCount; k++) {
+      const birdSize = k === 0 ? size : clamp(size * this.rng.range(0.86, 1.08), 9.5, 18.5);
+      const bRatio = birdSize / 13.2;
+      const bSpeed = speed * (k === 0 ? 1 : this.rng.range(0.97, 1.03));
+      const side = k % 2 === 0 ? 1 : -1;
+      const backDist = k * this.rng.range(24, 38);
+      const latDist = k === 0 ? 0 : side * this.rng.range(20, 34);
+      const bx = x - fwdX * backDist + perpX * latDist;
+      const by = y - fwdY * backDist + perpY * latDist;
+
+      this.birds.push({
+        x: bx,
+        y: by,
+        vx: fwdX * bSpeed,
+        vy: fwdY * bSpeed,
+        speed: bSpeed,
+        angle: baseAng,
+        turnRate,
+        altitude: this.rng.range(52, 88) * Math.pow(bRatio, 0.22),
+        size: birdSize,
+        flapPhase: this.rng.range(0, Math.PI * 2),
+        flapRate: 11.5 * Math.sqrt(13.2 / birdSize),
+        flapCycleTimer: this.rng.range(1.2, 2.8) * Math.pow(bRatio, 0.25),
+        flapping: this.rng.chance(0.65),
+        color: this.rng.chance(0.5) ? PAL_INT.inkSoft : 0x4e463b,
+      });
+    }
   }
 
   update(dt: number, t: number, bounds: Bounds, focus?: WildlifeFocus): void {
+    this.lastDaylight = focus?.daylightFactor ?? 1;
+    this.lastFocus = focus;
     const sitting = Boolean(focus?.sitting);
     if (!sitting) {
       this.curiousTimer = 0.6;
@@ -608,7 +756,7 @@ export class WildlifeSystem {
 
     // 2. Dragonflies
     for (const d of this.dragonflies) {
-      d.wingPhase += dt * 44;
+      d.wingPhase += dt * d.wingRate;
       if (d.state === 'hovering') {
         d.hoverTimer -= dt;
         d.x = d.hoverAnchorX + Math.sin(t * 14 + d.wingPhase * 0.1) * 1.4;
@@ -627,6 +775,9 @@ export class WildlifeSystem {
         d.hoverAnchorY = d.ty;
         d.state = 'hovering';
         d.hoverTimer = d.nearLily ? this.rng.range(1.1, 2.6) : this.rng.range(0.6, 1.5);
+        if (!d.nearLily && this.rng.chance(0.28)) {
+          this.callbacks.onWaterRipple?.(d.x, d.y, 6.5, 0.45);
+        }
         continue;
       }
 
@@ -656,6 +807,11 @@ export class WildlifeSystem {
     const pad = 220;
     for (let i = this.birds.length - 1; i >= 0; i--) {
       const bird = this.birds[i];
+      if (bird.turnRate !== 0) {
+        bird.angle += bird.turnRate * dt;
+        bird.vx = Math.cos(bird.angle) * bird.speed;
+        bird.vy = Math.sin(bird.angle) * bird.speed;
+      }
       bird.x += bird.vx * dt;
       bird.y += bird.vy * dt;
 
@@ -665,7 +821,7 @@ export class WildlifeSystem {
         bird.flapCycleTimer = bird.flapping ? this.rng.range(0.9, 1.8) : this.rng.range(1.6, 3.2);
       }
       if (bird.flapping) {
-        bird.flapPhase += dt * 11.5;
+        bird.flapPhase += dt * bird.flapRate;
       } else {
         // Gently settle wings toward glide arch
         bird.flapPhase += dt * 1.2;
@@ -739,8 +895,10 @@ export class WildlifeSystem {
   }
 
   private drawButterflies(g: Graphics, bounds: Bounds, daylightFactor: number): void {
+    const butterflyFade = clamp((daylightFactor - 0.18) / 0.18, 0, 1);
     for (const b of this.butterflies) {
-      if (!b.isMoth && daylightFactor < 0.25) continue;
+      const fadeAlpha = b.isMoth ? 1 : butterflyFade;
+      if (fadeAlpha <= 0.02) continue;
       if (
         b.x < bounds.left - 24 ||
         b.x > bounds.right + 24 ||
@@ -756,7 +914,7 @@ export class WildlifeSystem {
       // Subtle airborne shadow when flying
       if (b.state === 'flying') {
         g.circle(b.x + 3, b.y + 8, b.size * 0.48);
-        g.fill({ color: PAL_INT.ink, alpha: 0.09 });
+        g.fill({ color: PAL_INT.ink, alpha: 0.09 * fadeAlpha });
       }
 
       const open = b.state === 'perched'
@@ -786,18 +944,19 @@ export class WildlifeSystem {
         const h0y = hAy + sw * 0.52 * cos;
 
         g.poly([b0x, b0y, t0x, t0y, m0x, m0y, h0x, h0y, b1x, b1y], true);
-        g.fill({ color: b.color, alpha: 0.88 });
-        g.stroke({ color: b.accent, width: 0.65, alpha: 0.55, cap: 'round', join: 'round' });
+        g.fill({ color: b.color, alpha: 0.88 * fadeAlpha });
+        g.stroke({ color: b.accent, width: 0.65, alpha: 0.55 * fadeAlpha, cap: 'round', join: 'round' });
       }
 
       // Slender body
+      const bodyStroke = 0.85 * clamp(b.size / 4.3, 0.78, 1.3);
       const headX = b.x + wingLen * 0.42 * cos;
       const headY = b.y + wingLen * 0.42 * sin;
       const tailX = b.x - wingLen * 0.45 * cos;
       const tailY = b.y - wingLen * 0.45 * sin;
       g.moveTo(headX, headY);
       g.lineTo(tailX, tailY);
-      g.stroke({ color: b.accent, width: 0.85, alpha: 0.82, cap: 'round' });
+      g.stroke({ color: b.accent, width: bodyStroke, alpha: 0.82 * fadeAlpha, cap: 'round' });
     }
   }
 
@@ -856,18 +1015,19 @@ export class WildlifeSystem {
       }
 
       // Elongated body
+      const sizeScale = clamp(d.size / 6.1, 0.78, 1.3);
       const noseX = d.x + d.size * 0.46 * cos;
       const noseY = d.y + d.size * 0.46 * sin;
       const tailX = d.x - d.size * 0.95 * cos;
       const tailY = d.y - d.size * 0.95 * sin;
       g.moveTo(noseX, noseY);
       g.lineTo(tailX, tailY);
-      g.stroke({ color: d.bodyColor, width: 1.5, alpha: 0.9, cap: 'round' });
+      g.stroke({ color: d.bodyColor, width: 1.5 * sizeScale, alpha: 0.9, cap: 'round' });
 
       // Thorax glint
       const tx = d.x + d.size * 0.24 * cos;
       const ty = d.y + d.size * 0.24 * sin;
-      g.circle(tx, ty, 1.3);
+      g.circle(tx, ty, 1.3 * sizeScale);
       g.fill({ color: d.bodyColor, alpha: 0.95 });
     }
   }
@@ -885,6 +1045,7 @@ export class WildlifeSystem {
 
       const cos = Math.cos(bird.angle);
       const sin = Math.sin(bird.angle);
+      const strokeScale = clamp(bird.size / 13.2, 0.78, 1.35);
 
       const flap = bird.flapping ? Math.sin(bird.flapPhase) : -0.2;
       const span = bird.size * (0.78 + 0.22 * Math.cos(flap * 0.85));
@@ -906,7 +1067,7 @@ export class WildlifeSystem {
         const tipY = tipAy + ss * cos;
         g.moveTo(rootX, rootY);
         g.quadraticCurveTo(ctrlX, ctrlY, tipX, tipY);
-        g.stroke({ color: bird.color, width: 2.0, alpha: 0.82, cap: 'round', join: 'round' });
+        g.stroke({ color: bird.color, width: 2.0 * strokeScale, alpha: 0.82, cap: 'round', join: 'round' });
       }
 
       // Small tapered body & tail
@@ -916,7 +1077,7 @@ export class WildlifeSystem {
       const tailY = bird.y - bird.size * 0.46 * sin;
       g.moveTo(beakX, beakY);
       g.lineTo(tailX, tailY);
-      g.stroke({ color: bird.color, width: 2.1, alpha: 0.85, cap: 'round' });
+      g.stroke({ color: bird.color, width: 2.1 * strokeScale, alpha: 0.85, cap: 'round' });
     }
   }
 }

@@ -30,6 +30,10 @@ interface GameDebugHandle {
     start: { x: number; y: number };
     river: { center: Array<{ x: number; y: number }> };
     mask: { at: (x: number, y: number) => boolean };
+    paths?: Array<{ points: Array<{ x: number; y: number }>; width: number }>;
+  };
+  terrain: {
+    update: (bounds: { left: number; right: number; top: number; bottom: number }) => void;
   };
   cam: {
     x: number;
@@ -97,11 +101,27 @@ interface GameDebugHandle {
     rabbits: number;
     songbirds: number;
     mice: number;
+    sizes: {
+      rabbit: number[];
+      songbird: number[];
+      mouse: number[];
+    };
   };
   woodsAnimals?: {
     total: number;
     visible: number;
     squirrels: number;
+    sizes: {
+      squirrel: number[];
+    };
+  };
+  marshAnimals?: {
+    total: number;
+    visible: number;
+    ducks: number;
+    sizes: {
+      duck: number[];
+    };
   };
 }
 
@@ -1780,6 +1800,16 @@ test.describe('Mosslight mobile touch UI', () => {
     const session = await openGame(page);
     await enterMeadow(page);
 
+    const assertSpeciesSizeDiversity = (sizes: number[], expectedCount: number) => {
+      expect(sizes.length).toBe(expectedCount);
+      const min = Math.min(...sizes);
+      const max = Math.max(...sizes);
+      expect(min).toBeGreaterThanOrEqual(0.7);
+      expect(max).toBeLessThanOrEqual(1.3);
+      expect(max - min).toBeGreaterThan(0.2);
+      expect(new Set(sizes).size).toBeGreaterThan(3);
+    };
+
     const meadowSnapshot = await page.evaluate(() => {
       const game = (window as unknown as { __game?: GameDebugHandle }).__game;
       return game?.meadowAnimals ?? null;
@@ -1793,6 +1823,9 @@ test.describe('Mosslight mobile touch UI', () => {
       meadowSnapshot!.rabbits + meadowSnapshot!.songbirds + meadowSnapshot!.mice
     );
     expect(meadowSnapshot!.visible).toBeGreaterThan(0);
+    assertSpeciesSizeDiversity(meadowSnapshot!.sizes.rabbit, meadowSnapshot!.rabbits);
+    assertSpeciesSizeDiversity(meadowSnapshot!.sizes.songbird, meadowSnapshot!.songbirds);
+    assertSpeciesSizeDiversity(meadowSnapshot!.sizes.mouse, meadowSnapshot!.mice);
 
     const woodsSnapshot = await page.evaluate(() => {
       const game = (window as unknown as { __game?: GameDebugHandle }).__game;
@@ -1802,6 +1835,17 @@ test.describe('Mosslight mobile touch UI', () => {
     expect(woodsSnapshot).not.toBeNull();
     expect(woodsSnapshot!.squirrels).toBeGreaterThan(0);
     expect(woodsSnapshot!.total).toBe(woodsSnapshot!.squirrels);
+    assertSpeciesSizeDiversity(woodsSnapshot!.sizes.squirrel, woodsSnapshot!.squirrels);
+
+    const marshSnapshot = await page.evaluate(() => {
+      const game = (window as unknown as { __game?: GameDebugHandle }).__game;
+      return game?.marshAnimals ?? null;
+    });
+
+    expect(marshSnapshot).not.toBeNull();
+    expect(marshSnapshot!.ducks).toBeGreaterThan(0);
+    expect(marshSnapshot!.total).toBe(marshSnapshot!.ducks);
+    assertSpeciesSizeDiversity(marshSnapshot!.sizes.duck, marshSnapshot!.ducks);
 
     // Wave and move briefly to exercise critter reactions and AI updates
     await page.keyboard.press('e');
@@ -1811,6 +1855,55 @@ test.describe('Mosslight mobile touch UI', () => {
     await page.keyboard.up('KeyD');
     await waitForFrames(page, 10);
 
+    expect(session.errors).toEqual([]);
+  });
+
+  test('dirt paths align at junctions and bake all merged ends cleanly', async ({ page }) => {
+    const session = await openGame(page);
+    await enterMeadow(page);
+
+    const report = await page.evaluate(async () => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      const paths = g.world.paths ?? [];
+      const distToPolyline = (pt: { x: number; y: number }, poly: Array<{ x: number; y: number }>) => {
+        let best = Infinity;
+        for (let i = 0; i < poly.length - 1; i++) {
+          const a = poly[i];
+          const b = poly[i + 1];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len2 = dx * dx + dy * dy || 1;
+          const t = Math.max(0, Math.min(1, ((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2));
+          const d = Math.hypot(a.x + dx * t - pt.x, a.y + dy * t - pt.y);
+          if (d < best) best = d;
+        }
+        return best;
+      };
+
+      const endpoints = paths.flatMap((p) => [p.points[0], p.points[p.points.length - 1]]);
+      for (const pt of endpoints) {
+        g.character.x = pt.x;
+        g.character.y = pt.y;
+        g.cam.x = pt.x;
+        g.cam.y = pt.y;
+        const hw = g.cam.viewW / (2 * g.cam.zoom);
+        const hh = g.cam.viewH / (2 * g.cam.zoom);
+        g.terrain.update({ left: pt.x - hw, right: pt.x + hw, top: pt.y - hh, bottom: pt.y + hh });
+        await new Promise((r) => requestAnimationFrame(r));
+      }
+
+      return {
+        pathCount: paths.length,
+        westForkDist: paths.length >= 2 ? distToPolyline(paths[1].points[0], paths[0].points) : Infinity,
+        eastForkDist: paths.length >= 4 ? distToPolyline(paths[3].points[0], paths[2].points) : Infinity,
+        anyEndpointInWater: endpoints.some((pt) => g.world.mask.at(pt.x, pt.y)),
+      };
+    });
+
+    expect(report.pathCount).toBe(4);
+    expect(report.westForkDist).toBeLessThan(1);
+    expect(report.eastForkDist).toBeLessThan(1);
+    expect(report.anyEndpointInWater).toBe(false);
     expect(session.errors).toEqual([]);
   });
 });

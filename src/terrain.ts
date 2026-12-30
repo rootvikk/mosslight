@@ -1,7 +1,7 @@
 import { Container, Sprite, Texture } from 'pixi.js';
 import { PAL } from './palette.ts';
 import { blobPoints, closedPath, smoothstep, tuft, blade, TAU } from './brush.ts';
-import { Rng, fbm, makeSimplexNoise, makeValueNoise, lerp, clamp } from './rng.ts';
+import { Rng, fbm, makeSimplexNoise, makeValueNoise, lerp, clamp, type Noise2D } from './rng.ts';
 import { SpatialGrid } from './spatial.ts';
 import type { Bounds, Prop, Vec2, World } from './types.ts';
 
@@ -44,6 +44,113 @@ interface DrawItem {
   draw: (ctx: CanvasRenderingContext2D) => void;
 }
 
+interface PathGridSample {
+  x: number;
+  y: number;
+  r: number;
+  fade: number;
+  pathIdx: number;
+}
+
+interface OpenEndSample {
+  x: number;
+  y: number;
+  s: number;
+  halfW: number;
+}
+
+interface OpenEndFade {
+  samples: OpenEndSample[];
+  fadeLen: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  seedOffset: number;
+}
+
+function openSmoothPath(pts: readonly Vec2[]): Path2D {
+  const p = new Path2D();
+  if (pts.length === 0) return p;
+  p.moveTo(pts[0].x, pts[0].y);
+  if (pts.length === 1) return p;
+  if (pts.length === 2) {
+    p.lineTo(pts[1].x, pts[1].y);
+    return p;
+  }
+  p.lineTo((pts[0].x + pts[1].x) * 0.5, (pts[0].y + pts[1].y) * 0.5);
+  for (let i = 1; i < pts.length - 1; i++) {
+    const cur = pts[i];
+    const nxt = pts[i + 1];
+    p.quadraticCurveTo(cur.x, cur.y, (cur.x + nxt.x) * 0.5, (cur.y + nxt.y) * 0.5);
+  }
+  p.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
+  return p;
+}
+
+function distToPolylineSq(pt: Vec2, poly: readonly Vec2[]): number {
+  let best = Infinity;
+  for (let i = 0; i < poly.length - 1; i++) {
+    const a = poly[i];
+    const b = poly[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy || 1;
+    const t = clamp(((pt.x - a.x) * dx + (pt.y - a.y) * dy) / len2, 0, 1);
+    const px = a.x + dx * t - pt.x;
+    const py = a.y + dy * t - pt.y;
+    const d2 = px * px + py * py;
+    if (d2 < best) best = d2;
+  }
+  return best;
+}
+
+function evaluateOpenEndKeep(end: OpenEndFade, wx: number, wy: number, noise: Noise2D): number {
+  if (wx < end.minX || wx > end.maxX || wy < end.minY || wy > end.maxY) return 1;
+
+  const samples = end.samples;
+  let bestD2 = Infinity;
+  let sProj = end.fadeLen;
+  let halfW = samples[0].halfW;
+
+  for (let i = 0; i < samples.length - 1; i++) {
+    const a = samples[i];
+    const b = samples[i + 1];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len2 = dx * dx + dy * dy || 1;
+    const t = clamp(((wx - a.x) * dx + (wy - a.y) * dy) / len2, 0, 1);
+    const px = a.x + dx * t - wx;
+    const py = a.y + dy * t - wy;
+    const d2 = px * px + py * py;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      sProj = lerp(a.s, b.s, t);
+      halfW = lerp(a.halfW, b.halfW, t);
+    }
+  }
+
+  const sNorm = sProj / end.fadeLen;
+  if (sNorm >= 0.98) return 1;
+  if (sNorm <= 0.08) return 0;
+
+  const lat = Math.sqrt(bestD2) / Math.max(8, halfW);
+  const u = smoothstep(0.08, 0.98, sNorm);
+  const latCutStart = lerp(0.14, 1.55, u);
+  const latCutEnd = lerp(0.62, 2.2, u);
+  const latMask = smoothstep(latCutEnd, latCutStart, lat);
+
+  const n1 = fbm(noise, wx * 0.02 + end.seedOffset, wy * 0.02 + end.seedOffset * 0.37, 2, 2.0, 0.5);
+  const n2 = noise(wx * 0.052 + end.seedOffset * 0.7, wy * 0.052 + 11.3);
+  const patch = n1 * 0.72 + n2 * 0.28;
+
+  const base = u * latMask;
+  const fadeWeight = (1 - u * u) * latMask;
+  const eff = base + (patch - 0.5) * 0.52 * fadeWeight;
+  const tipKill = smoothstep(0.08, 0.26, sNorm);
+  return smoothstep(0.12, 0.82, eff) * tipKill;
+}
+
 interface ChunkCell {
   cx: number;
   cy: number;
@@ -59,10 +166,12 @@ export class TerrainLayer {
   private readonly cols: number;
   private readonly rows: number;
   private readonly chunks: ChunkCell[] = [];
+  private readonly pathSurfaceBuckets: DrawItem[][];
+  private readonly pathFadeBuckets: OpenEndFade[][];
   private readonly pathBuckets: DrawItem[][];
   private readonly waterBuckets: DrawItem[][];
   private readonly bankBuckets: DrawItem[][];
-  private readonly pathGrid: SpatialGrid<{ x: number; y: number; r: number }>;
+  private readonly pathGrid: SpatialGrid<PathGridSample>;
   private readonly groundPropGrid: SpatialGrid<Prop>;
   private readonly warpNoiseA;
   private readonly warpNoiseB;
@@ -70,6 +179,7 @@ export class TerrainLayer {
   private readonly midNoise;
   private readonly fineNoise;
   private readonly warmthNoise;
+  private readonly endFadeNoise: Noise2D;
   private readonly gridR = new Float32Array(GRID_DIM * GRID_DIM);
   private readonly gridG = new Float32Array(GRID_DIM * GRID_DIM);
   private readonly gridB = new Float32Array(GRID_DIM * GRID_DIM);
@@ -77,6 +187,8 @@ export class TerrainLayer {
   private readonly canopyBuf = new Float32Array(GRID_DIM * GRID_DIM);
   private readonly humusBuf = new Float32Array(GRID_DIM * GRID_DIM);
   private readonly fieldImageData = new ImageData(CHUNK_SIZE, CHUNK_SIZE);
+  private readonly pathCanvas: HTMLCanvasElement;
+  private readonly pathCtx: CanvasRenderingContext2D;
   private readonly detailSeed: number;
   private lastBounds: Bounds;
   private idleScheduled = false;
@@ -92,11 +204,18 @@ export class TerrainLayer {
     const total = this.cols * this.rows;
     this.unbakedCount = total;
 
+    this.pathSurfaceBuckets = Array.from({ length: total }, () => []);
+    this.pathFadeBuckets = Array.from({ length: total }, () => []);
     this.pathBuckets = Array.from({ length: total }, () => []);
     this.waterBuckets = Array.from({ length: total }, () => []);
     this.bankBuckets = Array.from({ length: total }, () => []);
-    this.pathGrid = new SpatialGrid<{ x: number; y: number; r: number }>(256);
+    this.pathGrid = new SpatialGrid<PathGridSample>(256);
     this.groundPropGrid = new SpatialGrid<Prop>(256);
+
+    this.pathCanvas = document.createElement('canvas');
+    this.pathCanvas.width = CHUNK_SIZE;
+    this.pathCanvas.height = CHUNK_SIZE;
+    this.pathCtx = this.pathCanvas.getContext('2d')!;
 
     this.warpNoiseA = makeSimplexNoise((detailSeed ^ 0x13579bdf) >>> 0);
     this.warpNoiseB = makeSimplexNoise((detailSeed ^ 0x2468ace1) >>> 0);
@@ -104,6 +223,7 @@ export class TerrainLayer {
     this.midNoise = makeSimplexNoise((detailSeed ^ 0x51a7b3c9) >>> 0);
     this.fineNoise = makeSimplexNoise((detailSeed ^ 0x6b2f19a3) >>> 0);
     this.warmthNoise = makeSimplexNoise((detailSeed ^ 0x7f4a2d15) >>> 0);
+    this.endFadeNoise = makeSimplexNoise((detailSeed ^ 0x4d8c3e21) >>> 0);
 
     for (const p of world.props) {
       if (
@@ -113,24 +233,6 @@ export class TerrainLayer {
         p.type === 'stump'
       ) {
         this.groundPropGrid.insert(p.x, p.y, p);
-      }
-    }
-
-    if (world.paths) {
-      for (const p of world.paths) {
-        const pts = p.points;
-        for (let i = 0; i < pts.length; i++) {
-          const a = pts[i];
-          const b = pts[Math.min(i + 1, pts.length - 1)];
-          const segLen = Math.hypot(b.x - a.x, b.y - a.y);
-          const steps = Math.max(1, Math.ceil(segLen / 14));
-          for (let s = 0; s < steps; s++) {
-            const t = s / steps;
-            const px = a.x + (b.x - a.x) * t;
-            const py = a.y + (b.y - a.y) * t;
-            this.pathGrid.insert(px, py, { x: px, y: py, r: p.width * 0.58 });
-          }
-        }
       }
     }
 
@@ -473,21 +575,72 @@ export class TerrainLayer {
 
     const edgeNoise = makeValueNoise(7919);
     const ribbons: {
+      pathIdx: number;
       path: Path2D;
+      leftStroke: Path2D;
+      rightStroke: Path2D;
       chunkIndices: number[];
       left: Vec2[];
       right: Vec2[];
-      center: { x: number; y: number; tx: number; ty: number; nx: number; ny: number }[];
+      center: {
+        x: number;
+        y: number;
+        tx: number;
+        ty: number;
+        nx: number;
+        ny: number;
+        ep: number;
+      }[];
       width: number;
     }[] = [];
 
-    for (const p of paths) {
+    const isJunctionPoint = (pt: Vec2, selfIdx: number): boolean => {
+      for (let oi = 0; oi < paths.length; oi++) {
+        if (oi === selfIdx) continue;
+        const other = paths[oi];
+        const thresh = other.width * 0.72;
+        if (distToPolylineSq(pt, other.points) <= thresh * thresh) return true;
+      }
+      return false;
+    };
+
+    const registerOpenEndFade = (
+      samples: OpenEndSample[],
+      fadeLen: number,
+      seedOffset: number
+    ): void => {
+      if (samples.length < 2) return;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const s of samples) {
+        const pad = s.halfW * 1.45 + 18;
+        if (s.x - pad < minX) minX = s.x - pad;
+        if (s.y - pad < minY) minY = s.y - pad;
+        if (s.x + pad > maxX) maxX = s.x + pad;
+        if (s.y + pad > maxY) maxY = s.y + pad;
+      }
+      const fade: OpenEndFade = { samples, fadeLen, minX, minY, maxX, maxY, seedOffset };
+      const c0 = Math.max(0, Math.floor(minX / CHUNK_SIZE));
+      const c1 = Math.min(this.cols - 1, Math.floor(maxX / CHUNK_SIZE));
+      const r0 = Math.max(0, Math.floor(minY / CHUNK_SIZE));
+      const r1 = Math.min(this.rows - 1, Math.floor(maxY / CHUNK_SIZE));
+      for (let cy = r0; cy <= r1; cy++) {
+        for (let cx = c0; cx <= c1; cx++) {
+          this.pathFadeBuckets[cy * this.cols + cx].push(fade);
+        }
+      }
+    };
+
+    for (let pi = 0; pi < paths.length; pi++) {
+      const p = paths[pi];
       const dense: Vec2[] = [];
       for (let i = 0; i < p.points.length - 1; i++) {
         const a = p.points[i];
         const b = p.points[i + 1];
         const segLen = Math.hypot(b.x - a.x, b.y - a.y);
-        const steps = Math.max(1, Math.ceil(segLen / 14));
+        const steps = Math.max(1, Math.ceil(segLen / 10));
         for (let s = 0; s < steps; s++) {
           const t = s / steps;
           dense.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
@@ -498,10 +651,28 @@ export class TerrainLayer {
       }
       if (dense.length < 2) continue;
 
+      const arc = new Float64Array(dense.length);
+      for (let i = 1; i < dense.length; i++) {
+        arc[i] = arc[i - 1] + Math.hypot(dense[i].x - dense[i - 1].x, dense[i].y - dense[i - 1].y);
+      }
+      const totalLen = arc[dense.length - 1];
+      const fadeLen = clamp(p.width * 3.4, 125, 160);
+      const startIsJunction = isJunctionPoint(dense[0], pi);
+      const endIsJunction = isJunctionPoint(dense[dense.length - 1], pi);
+
       const left: Vec2[] = [];
       const right: Vec2[] = [];
-      const center: { x: number; y: number; tx: number; ty: number; nx: number; ny: number }[] = [];
+      const center: {
+        x: number;
+        y: number;
+        tx: number;
+        ty: number;
+        nx: number;
+        ny: number;
+        ep: number;
+      }[] = [];
       const baseHalf = p.width * 0.5;
+      const halfWidths = new Float64Array(dense.length);
 
       for (let i = 0; i < dense.length; i++) {
         const cur = dense[i];
@@ -515,33 +686,79 @@ export class TerrainLayer {
         const nx = -ty;
         const ny = tx;
 
-        const wobL =
-          (fbm(edgeNoise, cur.x * 0.008, cur.y * 0.008, 2) - 0.5) * (p.width * 0.24) +
-          (fbm(edgeNoise, cur.x * 0.045, cur.y * 0.045, 2) - 0.5) * 9;
-        const wobR =
-          (fbm(edgeNoise, cur.x * 0.008 + 53.1, cur.y * 0.008 + 19.7, 2) - 0.5) *
-            (p.width * 0.24) +
-          (fbm(edgeNoise, cur.x * 0.045 + 53.1, cur.y * 0.045 + 19.7, 2) - 0.5) * 9;
+        const uStart = startIsJunction ? 1 : clamp(arc[i] / fadeLen, 0, 1);
+        const uEnd = endIsJunction ? 1 : clamp((totalLen - arc[i]) / fadeLen, 0, 1);
+        const ep = Math.min(uStart, uEnd);
+        const widthScale = lerp(0.84, 1.0, smoothstep(0.05, 1.0, ep));
+        const wobScale = lerp(0.75, 1.0, ep);
 
-        const halfL = Math.max(p.width * 0.3, baseHalf + wobL);
-        const halfR = Math.max(p.width * 0.3, baseHalf + wobR);
+        const wobL =
+          ((fbm(edgeNoise, cur.x * 0.008, cur.y * 0.008, 2) - 0.5) * (p.width * 0.24) +
+            (fbm(edgeNoise, cur.x * 0.045, cur.y * 0.045, 2) - 0.5) * 9) *
+          wobScale;
+        const wobR =
+          ((fbm(edgeNoise, cur.x * 0.008 + 53.1, cur.y * 0.008 + 19.7, 2) - 0.5) *
+            (p.width * 0.24) +
+            (fbm(edgeNoise, cur.x * 0.045 + 53.1, cur.y * 0.045 + 19.7, 2) - 0.5) * 9) *
+          wobScale;
+
+        const halfL = Math.max(p.width * 0.24, baseHalf * widthScale + wobL);
+        const halfR = Math.max(p.width * 0.24, baseHalf * widthScale + wobR);
+        halfWidths[i] = (halfL + halfR) * 0.5;
 
         left.push({ x: cur.x + nx * halfL, y: cur.y + ny * halfL });
         right.push({ x: cur.x - nx * halfR, y: cur.y - ny * halfR });
-        center.push({ x: cur.x, y: cur.y, tx, ty, nx, ny });
+        center.push({ x: cur.x, y: cur.y, tx, ty, nx, ny, ep });
+
+        this.pathGrid.insert(cur.x, cur.y, {
+          x: cur.x,
+          y: cur.y,
+          r: Math.max(halfL, halfR) * 1.15,
+          fade: ep,
+          pathIdx: pi,
+        });
       }
 
-      // Rounded organic end caps
+      if (!startIsJunction) {
+        const samples: OpenEndSample[] = [];
+        for (let i = 0; i < dense.length; i++) {
+          samples.push({
+            x: dense[i].x,
+            y: dense[i].y,
+            s: arc[i],
+            halfW: halfWidths[i],
+          });
+          if (arc[i] >= fadeLen + 28) break;
+        }
+        registerOpenEndFade(samples, fadeLen, (pi * 2 + 1) * 37.3);
+      }
+
+      if (!endIsJunction) {
+        const samples: OpenEndSample[] = [];
+        for (let i = dense.length - 1; i >= 0; i--) {
+          const s = totalLen - arc[i];
+          samples.push({
+            x: dense[i].x,
+            y: dense[i].y,
+            s,
+            halfW: halfWidths[i],
+          });
+          if (s >= fadeLen + 28) break;
+        }
+        registerOpenEndFade(samples, fadeLen, (pi * 2 + 2) * 51.7);
+      }
+
       const buildCap = (
         c: { x: number; y: number; tx: number; ty: number; nx: number; ny: number },
-        dirSign: 1 | -1
+        dirSign: 1 | -1,
+        capRadius: number
       ): Vec2[] => {
         const cap: Vec2[] = [];
         const steps = 4;
         for (let k = 1; k < steps; k++) {
           const ang = (k / steps) * Math.PI;
           const r =
-            baseHalf * (0.9 + (fbm(edgeNoise, c.x * 0.04 + k, c.y * 0.04, 2) - 0.5) * 0.22);
+            capRadius * (0.9 + (fbm(edgeNoise, c.x * 0.04 + k, c.y * 0.04, 2) - 0.5) * 0.22);
           const cos = Math.cos(ang) * dirSign;
           const sin = Math.sin(ang);
           cap.push({
@@ -552,10 +769,14 @@ export class TerrainLayer {
         return cap;
       };
 
-      const endCap = buildCap(center[center.length - 1], 1);
-      const startCap = buildCap(center[0], -1);
+      const endCap = endIsJunction
+        ? []
+        : buildCap(center[center.length - 1], 1, halfWidths[dense.length - 1]);
+      const startCap = startIsJunction ? [] : buildCap(center[0], -1, halfWidths[0]);
       const ring = [...left, ...endCap, ...right.slice().reverse(), ...startCap];
       const ribbonPath = closedPath(ring);
+      const leftStroke = openSmoothPath(left);
+      const rightStroke = openSmoothPath(right);
 
       const touched = new Set<number>();
       const pad = p.width * 0.8 + 20;
@@ -572,7 +793,10 @@ export class TerrainLayer {
       }
 
       ribbons.push({
+        pathIdx: pi,
         path: ribbonPath,
+        leftStroke,
+        rightStroke,
         chunkIndices: [...touched],
         left,
         right,
@@ -581,32 +805,33 @@ export class TerrainLayer {
       });
     }
 
-    // Pass 1: Soft outer verge & faint contour beneath all paths
+    // Pass 1 (surface canvas): Soft outer verge along path edges (never wrapping open tips)
     for (const r of ribbons) {
       const item: DrawItem = {
         draw(ctx) {
           ctx.lineJoin = 'round';
           ctx.lineCap = 'round';
+          ctx.strokeStyle = PAL.dirt.edge;
           ctx.globalAlpha = 0.16;
-          ctx.strokeStyle = PAL.dirt.edge;
           ctx.lineWidth = 12;
-          ctx.stroke(r.path);
+          ctx.stroke(r.leftStroke);
+          ctx.stroke(r.rightStroke);
           ctx.globalAlpha = 0.34;
-          ctx.strokeStyle = PAL.dirt.edge;
           ctx.lineWidth = 6;
-          ctx.stroke(r.path);
+          ctx.stroke(r.leftStroke);
+          ctx.stroke(r.rightStroke);
           ctx.globalAlpha = 0.14;
-          ctx.strokeStyle = PAL.dirt.edge;
           ctx.lineWidth = 1.1;
-          ctx.stroke(r.path);
+          ctx.stroke(r.leftStroke);
+          ctx.stroke(r.rightStroke);
         },
       };
       for (const idx of r.chunkIndices) {
-        this.pathBuckets[idx].push(item);
+        this.pathSurfaceBuckets[idx].push(item);
       }
     }
 
-    // Pass 2: Continuous 100% opaque solid flat dirt base (seamless across junctions)
+    // Pass 2 (surface canvas): Continuous 100% opaque solid flat dirt base (seamless across junctions)
     for (const r of ribbons) {
       const item: DrawItem = {
         draw(ctx) {
@@ -616,7 +841,7 @@ export class TerrainLayer {
         },
       };
       for (const idx of r.chunkIndices) {
-        this.pathBuckets[idx].push(item);
+        this.pathSurfaceBuckets[idx].push(item);
       }
     }
 
@@ -647,13 +872,27 @@ export class TerrainLayer {
       ctx.restore();
     };
 
-    for (const r of ribbons) {
-      // Border tufts & pebbles along both edges
-      const scatterBorder = (pts: Vec2[]) => {
-        for (let i = 1; i < pts.length - 1; i += 2) {
-          const pt = pts[i];
-          if (this.world.mask.at(pt.x, pt.y)) continue;
+    const isInsideOtherPath = (x: number, y: number, selfIdx: number): boolean => {
+      for (const s of this.pathGrid.queryRadius(x, y, 50)) {
+        if (s.pathIdx === selfIdx) continue;
+        const dx = s.x - x;
+        const dy = s.y - y;
+        const r = s.r * 0.9;
+        if (dx * dx + dy * dy < r * r) return true;
+      }
+      return false;
+    };
 
+    for (const r of ribbons) {
+      // Border tufts & pebbles along both edges (pulled gently inward across dissolving open ends)
+      const scatterBorder = (pts: Vec2[]) => {
+        for (let i = 1; i < pts.length - 1; i += 3) {
+          const pt = pts[i];
+          const c = r.center[i];
+          if (this.world.mask.at(pt.x, pt.y)) continue;
+          if (isInsideOtherPath(pt.x, pt.y, r.pathIdx)) continue;
+
+          const ep = c.ep;
           const reg = this.world.regionAt ? this.world.regionAt(pt.x, pt.y) : 'meadow';
           const tuftColor =
             reg === 'scrubland'
@@ -665,25 +904,27 @@ export class TerrainLayer {
                   : PAL.grass.tuft;
 
           if (rng.chance(0.56)) {
-            const tx = pt.x + rng.range(-3.5, 3.5);
-            const ty = pt.y + rng.range(-3.5, 3.5);
+            const inward = ep < 0.9 ? (1 - ep) * rng.range(0.1, 0.85) : 0;
+            const tx = lerp(pt.x, c.x, inward) + rng.range(-3.5, 3.5);
+            const ty = lerp(pt.y, c.y, inward) + rng.range(-3.5, 3.5);
+            if (isInsideOtherPath(tx, ty, r.pathIdx)) continue;
             const size = rng.range(4.2, 8.2);
-            const alpha = rng.range(0.45, 0.78);
+            const alpha = rng.range(0.45, 0.78) * lerp(0.75, 1.0, ep);
             const tuftSeed = rng.int(1, 0x7fffffff);
             this.bucketInsert(this.pathBuckets, tx - 14, ty - 14, tx + 14, ty + 14, {
               draw(ctx) {
                 tuft(ctx, new Rng(tuftSeed), tx, ty, size, tuftColor, alpha);
               },
             });
-          } else if (rng.chance(0.35)) {
+          } else if (ep > 0.2 && rng.chance(0.35 * ep)) {
             const px = pt.x + rng.range(-3, 3);
             const py = pt.y + rng.range(-3, 3);
             const rx = rng.range(1.6, 3.6);
             const ry = rx * rng.range(0.55, 0.85);
             const rot = rng.range(-0.6, 0.6);
             const fill = rng.chance(0.5) ? PAL.stone.base : PAL.dirt.dark;
-            const fa = rng.range(0.35, 0.55);
-            const ia = rng.range(0.24, 0.42);
+            const fa = rng.range(0.35, 0.55) * ep;
+            const ia = rng.range(0.24, 0.42) * ep;
             this.bucketInsert(this.pathBuckets, px - 8, py - 8, px + 8, py + 8, {
               draw(ctx) {
                 drawPebble(ctx, px, py, rx, ry, rot, fill, fa, ia);
@@ -697,22 +938,26 @@ export class TerrainLayer {
       scatterBorder(r.right);
 
       // Sparse delicate ink-line details on the dirt surface
-      for (let i = 2; i < r.center.length - 2; i += 3) {
+      for (let i = 3; i < r.center.length - 3; i += 4) {
         const c = r.center[i];
         if (this.world.mask.at(c.x, c.y)) continue;
 
+        const ep = c.ep;
+        const surfacePresence = smoothstep(0.2, 0.88, ep);
         const roll = rng.next();
-        if (roll < 0.28) {
+
+        if (roll < 0.28 * surfacePresence) {
           // Tiny ink-outlined pebble or 2-pebble cluster
-          const lat = rng.range(-r.width * 0.34, r.width * 0.34);
+          const latScale = lerp(0.55, 1.0, ep);
+          const lat = rng.range(-r.width * 0.34, r.width * 0.34) * latScale;
           const px = c.x + c.nx * lat + rng.range(-3, 3);
           const py = c.y + c.ny * lat + rng.range(-3, 3);
           const rx = rng.range(1.4, 3.0);
           const ry = rx * rng.range(0.55, 0.82);
           const rot = rng.range(-0.5, 0.5);
           const fill = rng.chance(0.55) ? PAL.dirt.dark : PAL.stone.light;
-          const fa = rng.range(0.34, 0.52);
-          const ia = rng.range(0.24, 0.4);
+          const fa = rng.range(0.34, 0.52) * surfacePresence;
+          const ia = rng.range(0.24, 0.4) * surfacePresence;
           const hasPair = rng.chance(0.35);
           const px2 = px + rng.range(3, 6) * rng.sign();
           const py2 = py + rng.range(-2.5, 2.5);
@@ -726,9 +971,10 @@ export class TerrainLayer {
               }
             },
           });
-        } else if (roll < 0.46) {
+        } else if (roll < 0.46 * surfacePresence) {
           // Delicate hand-drawn dirt crack / scuff line
-          const lat = rng.range(-r.width * 0.32, r.width * 0.32);
+          const latScale = lerp(0.55, 1.0, ep);
+          const lat = rng.range(-r.width * 0.32, r.width * 0.32) * latScale;
           const sx = c.x + c.nx * lat;
           const sy = c.y + c.ny * lat;
           const len = rng.range(7, 15);
@@ -737,7 +983,7 @@ export class TerrainLayer {
           const ey = sy + Math.sin(ang) * len;
           const cx = (sx + ex) * 0.5 + rng.range(-2.5, 2.5);
           const cy = (sy + ey) * 0.5 + rng.range(-2.5, 2.5);
-          const alpha = rng.range(0.18, 0.32);
+          const alpha = rng.range(0.18, 0.32) * surfacePresence;
           const strokeCol = rng.chance(0.6) ? PAL.dirt.edge : PAL.dirt.dark;
           this.bucketInsert(
             this.pathBuckets,
@@ -761,14 +1007,16 @@ export class TerrainLayer {
             }
           );
         } else if (roll < 0.56) {
-          // Faint wispy grass blade near the outer third of the path
+          // Faint wispy grass blade near the outer third (or creeping inward in the fade zone)
           const side = rng.sign();
-          const lat = side * rng.range(r.width * 0.24, r.width * 0.38);
+          const minLat = ep < 0.75 ? r.width * 0.06 : r.width * 0.24;
+          const lat = side * rng.range(minLat, r.width * 0.38);
           const bx = c.x + c.nx * lat;
           const by = c.y + c.ny * lat;
+          if (isInsideOtherPath(bx, by, r.pathIdx)) continue;
           const lean = rng.range(-3.5, 3.5);
           const h = rng.range(4.5, 7.5);
-          const alpha = rng.range(0.24, 0.4);
+          const alpha = rng.range(0.24, 0.42);
           const col = rng.chance(0.65) ? PAL.grass.tuft : PAL.inkSoft;
           this.bucketInsert(this.pathBuckets, bx - 10, by - 12, bx + 10, by + 6, {
             draw(ctx) {
@@ -1164,14 +1412,21 @@ export class TerrainLayer {
     }
   }
 
-  private isOnDirtPath(x: number, y: number): boolean {
+  private dirtFadeAt(x: number, y: number): number {
     const near = this.pathGrid.queryRadius(x, y, 48);
+    let maxCov = 0;
     for (const p of near) {
       const dx = p.x - x;
       const dy = p.y - y;
-      if (dx * dx + dy * dy < p.r * p.r) return true;
+      const d2 = dx * dx + dy * dy;
+      const r2 = p.r * p.r;
+      if (d2 < r2) {
+        const edgeCov = smoothstep(1.0, 0.72, Math.sqrt(d2) / p.r);
+        const cov = p.fade * edgeCov;
+        if (cov > maxCov) maxCov = cov;
+      }
     }
-    return false;
+    return maxCov;
   }
 
   private paintChunkDetail(
@@ -1187,10 +1442,11 @@ export class TerrainLayer {
       if (x >= this.world.W || y >= this.world.H) continue;
       if (this.world.mask.at(x, y)) continue;
 
-      if (this.isOnDirtPath(x, y)) {
-        // Sparse tiny pebbles / grit specks on worn dirt paths
-        if (rng.chance(0.22)) {
-          ctx.globalAlpha = rng.range(0.16, 0.34);
+      const dirtCov = this.dirtFadeAt(x, y);
+      if (dirtCov > 0 && rng.next() < dirtCov) {
+        // Sparse tiny pebbles / grit specks on worn dirt paths (thinning out at fading ends)
+        if (rng.chance(0.22 * dirtCov)) {
+          ctx.globalAlpha = rng.range(0.16, 0.34) * dirtCov;
           ctx.fillStyle = rng.chance(0.5) ? PAL.dirt.dark : PAL.stone.base;
           ctx.beginPath();
           ctx.ellipse(x, y, rng.range(1, 2.5), rng.range(0.7, 1.6), 0, 0, TAU);
@@ -1252,6 +1508,48 @@ export class TerrainLayer {
     ctx.translate(-cell.ox, -cell.oy);
 
     const idx = cell.cy * this.cols + cell.cx;
+    const surfaceItems = this.pathSurfaceBuckets[idx];
+    if (surfaceItems.length > 0) {
+      this.pathCtx.clearRect(0, 0, CHUNK_SIZE, CHUNK_SIZE);
+      this.pathCtx.save();
+      this.pathCtx.translate(-cell.ox, -cell.oy);
+      for (const item of surfaceItems) {
+        item.draw(this.pathCtx);
+      }
+      this.pathCtx.restore();
+
+      const fades = this.pathFadeBuckets[idx];
+      for (const fade of fades) {
+        const lx0 = Math.max(0, Math.floor(fade.minX - cell.ox));
+        const ly0 = Math.max(0, Math.floor(fade.minY - cell.oy));
+        const lx1 = Math.min(CHUNK_SIZE, Math.ceil(fade.maxX - cell.ox));
+        const ly1 = Math.min(CHUNK_SIZE, Math.ceil(fade.maxY - cell.oy));
+        const w = lx1 - lx0;
+        const h = ly1 - ly0;
+        if (w <= 0 || h <= 0) continue;
+
+        const img = this.pathCtx.getImageData(lx0, ly0, w, h);
+        const data = img.data;
+        for (let py = 0; py < h; py++) {
+          const wy = cell.oy + ly0 + py + 0.5;
+          const rowOff = py * w;
+          for (let px = 0; px < w; px++) {
+            const out = (rowOff + px) << 2;
+            const a = data[out + 3];
+            if (a === 0) continue;
+            const wx = cell.ox + lx0 + px + 0.5;
+            const keep = evaluateOpenEndKeep(fade, wx, wy, this.endFadeNoise);
+            if (keep < 1) {
+              data[out + 3] = Math.round(a * keep);
+            }
+          }
+        }
+        this.pathCtx.putImageData(img, lx0, ly0);
+      }
+
+      ctx.drawImage(this.pathCanvas, cell.ox, cell.oy);
+    }
+
     for (const item of this.pathBuckets[idx]) {
       item.draw(ctx);
     }

@@ -33,7 +33,7 @@ A curated list of roaming ground and water animals tailored to **Mosslight's** c
 ## 3. Willow & Fern Marsh / River & Lily Pond (`marsh` & water)
 *Wet banks, reeds, lily pads, and slow-moving river.*
 
-- **Mallard Duck / Duckling** — Waddles along muddy banks and paddles across the river/lily pond, leaving subtle water ripples.
+- [x] **Mallard Duck / Duckling** — Waddles along muddy banks and paddles across the river/lily pond, leaving subtle water ripples. (`assets/sprites/animals/duck/`, `src/marshAnimals.ts`)
 - **Pond Turtle / Terrapin** — Slowly crawls on riverbanks or suns itself on flat stones and logs near the water.
 - **Small Frog / Toad** — Hops near reeds and lily banks (kept smaller and simpler than the `cozy-frog` player avatar so it reads clearly as a wild critter).
 - **Heron / Egret** — Tall, calm wading bird standing in shallow banks or taking slow, graceful steps along the shore.
@@ -54,7 +54,7 @@ Best candidates to generate first—they cover every biome and have strong, read
 
 1. [x] **Rabbit** (`meadow`) — implemented in `src/meadowAnimals.ts`
 2. [x] **Squirrel** (`woods`) — implemented in `src/woodsAnimals.ts`
-3. **Duck** (`marsh` / river)
+3. [x] **Duck** (`marsh` / river) — implemented in `src/marshAnimals.ts`
 4. **Hedgehog** (`woods` / `meadow` edge)
 5. **Pond Turtle** (`marsh` / banks)
 6. **Lizard** (`scrubland`)

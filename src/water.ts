@@ -1,4 +1,5 @@
 import type { Graphics } from 'pixi.js';
+import { sampleGaussian, sampleLogNormal } from './animalUtils.ts';
 import { PAL_INT } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
 import { SpatialGrid } from './spatial.ts';
@@ -36,6 +37,20 @@ interface RiverFish {
   burstI: number;
   burstU: number;
   burstTimer: number;
+  nibbleTimer: number;
+  nibbleActive: number;
+}
+
+interface SwimWake {
+  x: number;
+  y: number;
+  fx: number;
+  fy: number;
+  nx: number;
+  ny: number;
+  size: number;
+  age: number;
+  life: number;
 }
 
 const FISH_COLOR = 0x3a5951;
@@ -51,12 +66,15 @@ export class WaterLife {
   private readonly wakes: PropWake[] = [];
   private readonly wakeGrid = new SpatialGrid<PropWake>(256);
   private readonly wakeScratch: PropWake[] = [];
+  private readonly swimWakes: SwimWake[] = [];
   private readonly fish: RiverFish[] = [];
+  private readonly rng: Rng;
 
   constructor(world: World, seed = 2026) {
     this.river = world.river;
+    this.rng = new Rng(seed);
     this.initWakes(world);
-    this.initFish(new Rng(seed));
+    this.initFish(this.rng);
   }
 
   private initWakes(world: World): void {
@@ -147,32 +165,76 @@ export class WaterLife {
     const riverRatio = this.river.center.length / 220;
     const count = Math.round(18 * riverRatio);
     for (let k = 0; k < count; k++) {
-      const upstream = rng.chance(0.62);
+      const prev = this.fish.length > 0 ? this.fish[this.fish.length - 1] : null;
+      const joinSchool = prev !== null && k % 4 === 1;
+      const upstream = joinSchool ? prev.flow < 0 : rng.chance(0.62);
       // Concentrate extra fish in the lower-mid Wide Lily Pond (~0.58..0.72 of river)
       const inPond = k % 3 === 0;
-      const i0 = inPond ? rng.range(n * 0.58, n * 0.72) : rng.range(4, n - 4);
+      const i0 = joinSchool
+        ? clamp(prev.i0 + rng.range(-1.4, 1.4), 4, n - 4)
+        : inPond
+          ? rng.range(n * 0.58, n * 0.72)
+          : rng.range(4, n - 4);
+      const len = sampleLogNormal(rng, 14.0, 0.22, 9.2, 23.0);
+      const sizeRatio = len / 14.0;
+      const plumpness = clamp(sampleGaussian(rng, 1, 0.065), 0.86, 1.16);
+      const width = Math.pow(sizeRatio, 0.92) * 3.35 * plumpness;
+      const baseFlow = joinSchool
+        ? Math.abs(prev.flow) * rng.range(0.95, 1.05) * (upstream ? -1 : 1)
+        : (upstream ? -rng.range(0.45, 1.05) : rng.range(0.35, 0.85)) * Math.pow(sizeRatio, 0.25);
       this.fish.push({
         i0,
-        u: rng.range(0.24, 0.76),
-        flow: upstream ? -rng.range(0.45, 1.05) : rng.range(0.35, 0.85),
+        u: joinSchool ? clamp(prev.u + rng.range(-0.07, 0.07), 0.22, 0.78) : rng.range(0.24, 0.76),
+        flow: baseFlow,
         uAmp: rng.range(0.03, 0.09),
-        uFreq: rng.range(0.35, 0.75),
+        uFreq: rng.range(0.35, 0.75) * Math.pow(sizeRatio, -0.25),
         phase: rng.range(0, Math.PI * 2),
-        len: rng.range(11, 18),
-        width: rng.range(2.6, 4.1),
-        tailFreq: rng.range(6.0, 9.5),
-        alpha: rng.range(0.16, 0.27),
+        len,
+        width,
+        tailFreq: 7.6 * Math.sqrt(14.0 / len) * rng.range(0.9, 1.1),
+        alpha: clamp(rng.range(0.16, 0.25) * (0.88 + 0.16 * sizeRatio), 0.14, 0.29),
         iOffset: 0,
         uOffset: 0,
         burstI: 0,
         burstU: 0,
         burstTimer: 0,
+        nibbleTimer: rng.range(2.5, 9.5),
+        nibbleActive: 0,
       });
     }
   }
 
-  update(dt: number): void {
+  /** Record a fading V-shaped wake chevron from a swimming duck or water creature. */
+  addSwimWake(x: number, y: number, hx: number, hy: number, sizeScale = 1): void {
+    if (this.swimWakes.length >= 44) this.swimWakes.shift();
+    this.swimWakes.push({
+      x,
+      y,
+      fx: hx,
+      fy: hy,
+      nx: -hy,
+      ny: hx,
+      size: 9 * sizeScale,
+      age: 0,
+      life: 0.78,
+    });
+  }
+
+  update(
+    dt: number,
+    t = 0,
+    bounds?: Bounds,
+    onSurfaceRipple?: (x: number, y: number) => void
+  ): void {
+    for (let i = this.swimWakes.length - 1; i >= 0; i--) {
+      this.swimWakes[i].age += dt;
+      if (this.swimWakes[i].age >= this.swimWakes[i].life) {
+        this.swimWakes.splice(i, 1);
+      }
+    }
+
     for (const f of this.fish) {
+      f.nibbleActive = Math.max(0, f.nibbleActive - dt);
       if (f.burstTimer > 0) {
         f.burstTimer = Math.max(0, f.burstTimer - dt);
         const decay = Math.exp(-dt * 2.4);
@@ -183,6 +245,22 @@ export class WaterLife {
       } else if (f.uOffset !== 0) {
         f.uOffset *= Math.exp(-dt * 0.6);
         if (Math.abs(f.uOffset) < 0.001) f.uOffset = 0;
+      }
+
+      if (bounds && onSurfaceRipple) {
+        f.nibbleTimer -= dt;
+        if (f.nibbleTimer <= 0) {
+          f.nibbleTimer = this.rng.range(4.8, 10.5);
+          if (f.burstTimer <= 0) {
+            const iCur = f.i0 + f.iOffset + t * f.flow;
+            const uCur = clamp(f.u + f.uOffset + Math.sin(t * f.uFreq + f.phase) * f.uAmp, 0.16, 0.84);
+            const p = riverPoint(this.river, iCur, uCur);
+            if (p.w >= 32 && p.x >= bounds.left && p.x <= bounds.right && p.y >= bounds.top && p.y <= bounds.bottom) {
+              f.nibbleActive = 0.55;
+              onSurfaceRipple(p.x, p.y);
+            }
+          }
+        }
       }
     }
   }
@@ -263,7 +341,8 @@ export class WaterLife {
       const wagFreq = f.tailFreq * (burstActive ? 1.85 : 1);
       const wag = Math.sin(t * wagFreq + f.phase) * 0.28;
       const depthPulse = 0.85 + 0.15 * Math.sin(t * 0.7 + f.phase);
-      const alpha = f.alpha * depthPulse;
+      const surfaceRise = f.nibbleActive > 0 ? Math.sin((f.nibbleActive / 0.55) * Math.PI) * 0.14 : 0;
+      const alpha = f.alpha * depthPulse + surfaceRise;
       const L = f.len;
       const W = f.width;
 
@@ -453,6 +532,26 @@ export class WaterLife {
           cap: 'round',
         });
       }
+    }
+
+    // Trailing V-wake chevrons behind swimming ducks
+    for (const sw of this.swimWakes) {
+      if (sw.x < b.left - 32 || sw.x > b.right + 32 || sw.y < b.top - 32 || sw.y > b.bottom + 32) {
+        continue;
+      }
+      const k = sw.age / sw.life;
+      const alpha = (1 - k) * 0.22;
+      if (alpha < 0.015) continue;
+      const spread = sw.size * (0.65 + k * 1.15);
+      const back = sw.size * (0.45 + k * 0.9);
+      const lx = sw.x - sw.fx * back + sw.nx * spread;
+      const ly = sw.y - sw.fy * back + sw.ny * spread;
+      const rx = sw.x - sw.fx * back - sw.nx * spread;
+      const ry = sw.y - sw.fy * back - sw.ny * spread;
+      g.moveTo(lx, ly);
+      g.lineTo(sw.x, sw.y);
+      g.lineTo(rx, ry);
+      g.stroke({ color: PAL_INT.water.light, width: 1.05, alpha, cap: 'round', join: 'round' });
     }
   }
 }
