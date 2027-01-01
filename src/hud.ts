@@ -398,123 +398,154 @@ export class TouchControls {
   }
 }
 
-export interface BoatPromptOptions {
+export interface ActionPromptOptions {
   parent?: HTMLElement;
   onTrigger: () => void;
+}
+
+export type BoatPromptOptions = ActionPromptOptions;
+export type LanternPromptOptions = ActionPromptOptions;
+export type StoneSkipPromptOptions = ActionPromptOptions;
+
+interface ActionPromptConfig extends ActionPromptOptions {
+  className: string;
+  defaultLabel: string;
+  defaultAriaLabel?: string;
+}
+
+interface TogglePromptLabels {
+  enterLabel: string;
+  enterAriaLabel: string;
+  exitLabel: string;
+  exitAriaLabel: string;
+}
+
+/**
+ * Shared floating action capsule at the bottom-center HUD with phase-synced
+ * palette, desktop key badge, and pointer isolation.
+ */
+class ActionPromptBase {
+  protected readonly button: HTMLButtonElement;
+  protected readonly keyEl: HTMLSpanElement;
+  protected readonly labelEl: HTMLSpanElement;
+  private currentPhase: TimePhase = 'morning';
+
+  constructor(config: ActionPromptConfig) {
+    const parent = config.parent ?? document.body;
+    this.button = document.createElement('button');
+    this.button.type = 'button';
+    this.button.className = `action-prompt-btn ${config.className} is-hidden`;
+    this.button.dataset.phase = this.currentPhase;
+    this.button.setAttribute('aria-hidden', 'true');
+    this.button.tabIndex = -1;
+
+    this.keyEl = document.createElement('span');
+    this.keyEl.className = `action-prompt-btn__key ${config.className}__key`;
+    this.keyEl.textContent = 'E';
+
+    this.labelEl = document.createElement('span');
+    this.labelEl.className = `action-prompt-btn__label ${config.className}__label`;
+    this.labelEl.textContent = config.defaultLabel;
+    if (config.defaultAriaLabel) {
+      this.button.setAttribute('aria-label', config.defaultAriaLabel);
+    }
+
+    this.button.append(this.keyEl, this.labelEl);
+    this.button.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+    this.button.addEventListener('click', (e) => {
+      e.stopPropagation();
+      config.onTrigger();
+    });
+    parent.appendChild(this.button);
+  }
+
+  /** Syncs the prompt pill ring and contrast palette with the active day phase. */
+  setPhase(phase: TimePhase): void {
+    if (this.currentPhase === phase) return;
+    this.currentPhase = phase;
+    this.button.dataset.phase = phase;
+  }
+
+  protected applyVisibility(visible: boolean, focusable = visible): void {
+    this.button.classList.toggle('is-hidden', !visible);
+    this.button.setAttribute('aria-hidden', String(!visible));
+    this.button.tabIndex = visible && focusable ? 0 : -1;
+  }
+}
+
+class ToggleActionPromptBase extends ActionPromptBase {
+  private mode: 'hidden' | 'enter' | 'exit' = 'hidden';
+  private readonly labels: TogglePromptLabels;
+
+  constructor(options: ActionPromptOptions, className: string, labels: TogglePromptLabels) {
+    super({
+      ...options,
+      className,
+      defaultLabel: labels.enterLabel,
+      defaultAriaLabel: labels.enterAriaLabel,
+    });
+    this.labels = labels;
+  }
+
+  setState(state: 'hidden' | 'enter' | 'exit'): void {
+    if (this.mode === state) return;
+    this.mode = state;
+    this.applyVisibility(state !== 'hidden');
+    if (state === 'enter') {
+      this.labelEl.textContent = this.labels.enterLabel;
+      this.button.setAttribute('aria-label', this.labels.enterAriaLabel);
+    } else if (state === 'exit') {
+      this.labelEl.textContent = this.labels.exitLabel;
+      this.button.setAttribute('aria-label', this.labels.exitAriaLabel);
+    }
+  }
 }
 
 /**
  * Floating action button that appears when the player is at a river edge
  * near the boat (to board) or steering the boat near a river edge (to exit).
  */
-export class BoatPromptButton {
-  private readonly button: HTMLButtonElement;
-  private readonly labelEl: HTMLSpanElement;
-  private readonly keyEl: HTMLSpanElement;
-  private mode: 'hidden' | 'enter' | 'exit' = 'hidden';
-  private currentPhase: TimePhase = 'morning';
-
+export class BoatPromptButton extends ToggleActionPromptBase {
   constructor(options: BoatPromptOptions) {
-    const parent = options.parent ?? document.body;
-    this.button = document.createElement('button');
-    this.button.type = 'button';
-    this.button.className = 'boat-prompt-btn is-hidden';
-    this.button.dataset.phase = this.currentPhase;
-    this.button.setAttribute('aria-hidden', 'true');
-    this.button.tabIndex = -1;
-
-    this.keyEl = document.createElement('span');
-    this.keyEl.className = 'boat-prompt-btn__key';
-    this.keyEl.textContent = 'E';
-
-    this.labelEl = document.createElement('span');
-    this.labelEl.className = 'boat-prompt-btn__label';
-    this.labelEl.textContent = 'Enter Boat';
-
-    this.button.append(this.keyEl, this.labelEl);
-    this.button.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
+    super(options, 'boat-prompt-btn', {
+      enterLabel: 'Enter Boat',
+      enterAriaLabel: 'Enter Boat (E)',
+      exitLabel: 'Exit Boat',
+      exitAriaLabel: 'Exit Boat (E)',
     });
-    this.button.addEventListener('click', (e) => {
-      e.stopPropagation();
-      options.onTrigger();
-    });
-    parent.appendChild(this.button);
-  }
-
-  /** Syncs the boat prompt pill ring and contrast palette with the active day phase. */
-  setPhase(phase: TimePhase): void {
-    if (this.currentPhase === phase) return;
-    this.currentPhase = phase;
-    this.button.dataset.phase = phase;
-  }
-
-  setState(state: 'hidden' | 'enter' | 'exit'): void {
-    if (this.mode === state) return;
-    this.mode = state;
-    const visible = state !== 'hidden';
-    this.button.classList.toggle('is-hidden', !visible);
-    this.button.setAttribute('aria-hidden', String(!visible));
-    this.button.tabIndex = visible ? 0 : -1;
-    if (state === 'enter') {
-      this.labelEl.textContent = 'Enter Boat';
-      this.button.setAttribute('aria-label', 'Enter Boat (E)');
-    } else if (state === 'exit') {
-      this.labelEl.textContent = 'Exit Boat';
-      this.button.setAttribute('aria-label', 'Exit Boat (E)');
-    }
   }
 }
 
-export interface LanternPromptOptions {
-  parent?: HTMLElement;
-  onTrigger: () => void;
+/**
+ * Floating action capsule at the river edge to enter or exit stone skipping mode.
+ */
+export class StoneSkipPromptButton extends ToggleActionPromptBase {
+  constructor(options: StoneSkipPromptOptions) {
+    super(options, 'stone-skip-prompt-btn', {
+      enterLabel: 'Stone Skipping',
+      enterAriaLabel: 'Stone Skipping (E)',
+      exitLabel: 'Stop Skipping',
+      exitAriaLabel: 'Stop Skipping (E)',
+    });
+  }
 }
 
 /**
  * Floating action pill near the meadow lantern for starting the firefly
  * catching round or releasing caught fireflies back into the meadow.
  */
-export class LanternPromptButton {
-  private readonly button: HTMLButtonElement;
-  private readonly keyEl: HTMLSpanElement;
-  private readonly labelEl: HTMLSpanElement;
+export class LanternPromptButton extends ActionPromptBase {
   private mode: LanternPromptState = 'hidden';
   private lastCaughtCount = -1;
-  private currentPhase: TimePhase = 'morning';
 
   constructor(options: LanternPromptOptions) {
-    const parent = options.parent ?? document.body;
-    this.button = document.createElement('button');
-    this.button.type = 'button';
-    this.button.className = 'lantern-prompt-btn is-hidden';
-    this.button.dataset.phase = this.currentPhase;
-    this.button.setAttribute('aria-hidden', 'true');
-    this.button.tabIndex = -1;
-
-    this.keyEl = document.createElement('span');
-    this.keyEl.className = 'lantern-prompt-btn__key';
-    this.keyEl.textContent = 'E';
-
-    this.labelEl = document.createElement('span');
-    this.labelEl.className = 'lantern-prompt-btn__label';
-    this.labelEl.textContent = 'Catch Fireflies';
-
-    this.button.append(this.keyEl, this.labelEl);
-    this.button.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
+    super({
+      ...options,
+      className: 'lantern-prompt-btn',
+      defaultLabel: 'Catch Fireflies',
     });
-    this.button.addEventListener('click', (e) => {
-      e.stopPropagation();
-      options.onTrigger();
-    });
-    parent.appendChild(this.button);
-  }
-
-  setPhase(phase: TimePhase): void {
-    if (this.currentPhase === phase) return;
-    this.currentPhase = phase;
-    this.button.dataset.phase = phase;
   }
 
   setState(state: LanternPromptState, caughtCount: number, bestScore: number): void {
@@ -523,10 +554,8 @@ export class LanternPromptButton {
     this.lastCaughtCount = caughtCount;
 
     const visible = state !== 'hidden';
-    this.button.classList.toggle('is-hidden', !visible);
+    this.applyVisibility(visible, state !== 'day_hint');
     this.button.classList.toggle('is-hint', state === 'day_hint');
-    this.button.setAttribute('aria-hidden', String(!visible));
-    this.button.tabIndex = visible && state !== 'day_hint' ? 0 : -1;
 
     if (state === 'start') {
       this.keyEl.hidden = false;

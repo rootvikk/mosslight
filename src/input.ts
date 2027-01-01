@@ -273,12 +273,25 @@ export class Input {
     }
   }
 
-  private resetTransientState(): void {
-    if (this.slingshotPointerId !== null) {
-      this.slingshotPointerId = null;
-      this.slingshotMoved = false;
-      this.slingshotHandler?.onCancel();
+  /** Cancels any active slingshot pointer drag cleanly without leaking into a pan or tap. */
+  cancelSlingshot(): void {
+    if (this.slingshotPointerId === null) return;
+    const pointerId = this.slingshotPointerId;
+    this.slingshotPointerId = null;
+    this.slingshotMoved = false;
+    this.canTap = false;
+    this.activePointers.delete(pointerId);
+    this.releaseCapture(pointerId);
+    if (this.activePointers.size === 0) {
+      this.dragging = false;
+      this.pinchState = null;
+      this.canvas.classList.remove('dragging');
     }
+    this.slingshotHandler?.onCancel();
+  }
+
+  private resetTransientState(): void {
+    this.cancelSlingshot();
     this.clearPointers();
     this.pendingTap = null;
     this.dx = 0;

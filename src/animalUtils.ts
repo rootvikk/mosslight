@@ -4,6 +4,18 @@ import { Rng, clamp } from './rng.ts';
 import { sampleGust } from './wind.ts';
 import { biomeWeightsAt, isWalkable } from './world.ts';
 import type { RegionKind, Vec2, World } from './types.ts';
+import type { WildlifeFocus } from './wildlife.ts';
+import {
+  type CritterBrain,
+  type CritterIntention,
+  type StimulusInput,
+  createCritterBrain,
+  injectBrainDisturbance,
+  isLandWithinMargin,
+  pickSteeredDestination,
+  queryLocalAnchors,
+  stepBrainPerception,
+} from './animalAI.ts';
 
 const ANIMAL_FRAME_URLS = import.meta.glob<string>(
   '../assets/sprites/animals/*/*.png',
@@ -179,6 +191,9 @@ export interface BaseCritter {
   hopScale: number;
   pitchScale: number;
   mentor: BaseCritter | null;
+  brain: CritterBrain;
+  vx: number;
+  vy: number;
   idlePhase: number;
   idlePeekTimer: number;
   rustleCooldown: number;
@@ -682,6 +697,9 @@ export function createBaseCritter(
     hopScale: variation.hopScale,
     pitchScale: variation.pitchScale,
     mentor: null,
+    brain: createCritterBrain(species, pt, variation.sizeScale),
+    vx: 0,
+    vy: 0,
     idlePhase,
     idlePeekTimer,
     rustleCooldown: 0,
@@ -745,4 +763,174 @@ export function syncCritterTransform(
   c.shadow.scale.set(shadowScale);
   c.shadow.zIndex = c.y - 0.5;
   c.shadow.alpha = c.alpha * (c.perchZ > 2 ? 0.65 : 1);
+}
+
+/** Build a normalized AI stimulus packet from the current `WildlifeFocus` and local wind gust. */
+export function buildFocusStimulus(focus: WildlifeFocus, gustIntensity = 0): StimulusInput {
+  const vx = focus.vx ?? 0;
+  const vy = focus.vy ?? 0;
+  const speed = focus.speed ?? Math.hypot(vx, vy);
+  return {
+    focusX: focus.x,
+    focusY: focus.y,
+    focusVx: vx,
+    focusVy: vy,
+    focusSpeed: speed,
+    sitting: focus.sitting,
+    chillFactor: focus.chillFactor,
+    daylightFactor: focus.daylightFactor ?? 1,
+    inBoat: Boolean(focus.inBoat),
+    gustIntensity: focus.gustIntensity ?? gustIntensity,
+  };
+}
+
+/** Find distance to the nearest visible same-species peer (excluding self). */
+export function findNearestPeerDistance(
+  c: BaseCritter,
+  critters: readonly BaseCritter[],
+  maxRadius = 180
+): number {
+  let bestSq = maxRadius * maxRadius;
+  let found = false;
+  for (let i = 0; i < critters.length; i++) {
+    const o = critters[i];
+    if (o === c || o.species !== c.species || o.alpha < 0.25) continue;
+    const dx = o.x - c.x;
+    const dy = o.y - c.y;
+    const dSq = dx * dx + dy * dy;
+    if (dSq < bestSq) {
+      bestSq = dSq;
+      found = true;
+    }
+  }
+  return found ? Math.sqrt(bestSq) : Infinity;
+}
+
+/** Step sensory perception, internal drives, memory, and wind lean for a critter. */
+export function updateCritterBrainAndWind(
+  c: BaseCritter,
+  dt: number,
+  t: number,
+  rng: Rng,
+  focus: WildlifeFocus,
+  isMoving: boolean,
+  isResting: boolean,
+  isForaging: boolean,
+  critters: readonly BaseCritter[]
+): {
+  gustAlert: boolean;
+  playerDist: number;
+  approachingSpeed: number;
+  effectiveAlertRadius: number;
+  effectiveFleeRadius: number;
+  nearestPeerDist: number;
+} {
+  const g = sampleGust(c.x, c.y, t);
+  c.gustLean += (g.sway - c.gustLean) * Math.min(1, dt * 5);
+  let gustAlert = false;
+  if (g.intensity > 0.72 && c.gustTimer <= 0 && c.hopZ <= 0.1) {
+    c.gustTimer = rng.range(5.5, 10.5);
+    gustAlert = rng.chance(0.45);
+  }
+  const nearestPeerDist = findNearestPeerDistance(c, critters, 180);
+  const stim = buildFocusStimulus(focus, g.intensity);
+  const perc = stepBrainPerception(
+    c.brain,
+    c.x,
+    c.y,
+    dt,
+    stim,
+    isMoving,
+    isResting,
+    isForaging,
+    nearestPeerDist
+  );
+  return { gustAlert, nearestPeerDist, ...perc };
+}
+
+/** Update sprite facing smoothly from steering velocity using hysteresis to prevent flicker. */
+export function syncFacingFromVelocity(c: BaseCritter, minVx = 6): void {
+  if (Math.abs(c.vx) > minVx) {
+    c.facingLeft = c.vx < 0;
+  }
+}
+
+/** Pick a locally perceived, steered destination within `region` using `CritterBrain` memory. */
+export function pickBiomeSteeredTarget(
+  world: World,
+  rng: Rng,
+  c: BaseCritter,
+  intention: CritterIntention,
+  minDist: number,
+  maxDist: number,
+  pool: readonly Vec2[],
+  region: RegionKind,
+  minWeight: number,
+  others: readonly BaseCritter[],
+  focus?: WildlifeFocus,
+  idealApproachDist = 68
+): Vec2 | null {
+  const localPool = queryLocalAnchors(c.x, c.y, pool, Math.max(240, maxDist * 1.9));
+  return pickSteeredDestination(
+    world,
+    rng,
+    c,
+    intention,
+    localPool.length > 0 ? localPool : pool,
+    minDist,
+    maxDist,
+    (x, y) => isLandWithinMargin(world, x, y, 50) && biomeWeightsAt(x, y)[region] >= minWeight,
+    others,
+    focus,
+    idealApproachDist
+  );
+}
+
+/** Check whether a critter is still close to its remembered startle origin. */
+export function isNearThreatMemory(c: BaseCritter): boolean {
+  const mem = c.brain.memory;
+  if (mem.threatStrength < 0.35) return false;
+  const radius = c.brain.temperament.fleeRadius * 1.25;
+  const dx = c.x - mem.threatX;
+  const dy = c.y - mem.threatY;
+  return dx * dx + dy * dy <= radius * radius;
+}
+
+/** Inject fear & threat memory into nearby calm peers when a critter panics. */
+export function propagateBrainStartle<T extends BaseCritter>(
+  source: T,
+  critters: readonly T[],
+  radius: number,
+  rng: Rng,
+  onReact: (nearby: T, delay: number, isCompanion: boolean) => void
+): void {
+  triggerStartleCascade(source, critters, radius, rng, (nearby, delay, isCompanion) => {
+    if (nearby.fleeCooldown <= 0) {
+      injectBrainDisturbance(nearby.brain, source.x, source.y, isCompanion ? 0.65 : 0.42);
+    }
+    onReact(nearby, delay, isCompanion);
+  });
+}
+
+/** Summarize high-level AI intentions and mean drives across critters for debug telemetry. */
+export function summarizeCritterBrains(critters: readonly BaseCritter[]): {
+  intentions: Record<string, number>;
+  avgFear: number;
+  avgHabituation: number;
+} {
+  const intentions: Record<string, number> = {};
+  let fearSum = 0;
+  let habSum = 0;
+  for (let i = 0; i < critters.length; i++) {
+    const b = critters[i].brain;
+    intentions[b.intention] = (intentions[b.intention] ?? 0) + 1;
+    fearSum += b.drives.fear;
+    habSum += b.memory.habituation;
+  }
+  const n = Math.max(1, critters.length);
+  return {
+    intentions,
+    avgFear: Math.round((fearSum / n) * 1000) / 1000,
+    avgHabituation: Math.round((habSum / n) * 1000) / 1000,
+  };
 }

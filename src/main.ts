@@ -17,6 +17,7 @@ import { WildlifeSystem } from './wildlife.ts';
 import { loadMeadowAnimalFrames, MeadowAnimalSystem } from './meadowAnimals.ts';
 import { loadWoodsAnimalFrames, WoodsAnimalSystem } from './woodsAnimals.ts';
 import { loadMarshAnimalFrames, MarshAnimalSystem } from './marshAnimals.ts';
+import { loadScrublandAnimalFrames, ScrublandAnimalSystem } from './scrublandAnimals.ts';
 import {
   createCloudShadowLayer,
   createMushroomGlowLayer,
@@ -34,6 +35,7 @@ import {
   FireflyHud,
   LanternPromptButton,
   SettingsHudButton,
+  StoneSkipPromptButton,
   TimeCapsuleHud,
   TouchControls,
 } from './hud.ts';
@@ -167,6 +169,7 @@ async function boot(): Promise<void> {
     meadowAnimalFrames,
     woodsAnimalFrames,
     marshAnimalFrames,
+    scrublandAnimalFrames,
   ] = await Promise.all([
     buildSprites(),
     loadBoatSprites(),
@@ -176,6 +179,7 @@ async function boot(): Promise<void> {
     loadMeadowAnimalFrames(),
     loadWoodsAnimalFrames(),
     loadMarshAnimalFrames(),
+    loadScrublandAnimalFrames(),
   ]);
   const riverRatio = world.river.center.length / 220;
   const sparkles = sampleSparkles(world, new Rng(555), Math.round(1800 * riverRatio));
@@ -201,10 +205,18 @@ async function boot(): Promise<void> {
     const rc = nearestRiverCoords(world.river, rx, ry);
     spawnRippleAt(rc.i, rc.u, size, drift);
   };
+  const RIVER_SKIP_ENTER_RADIUS = 96;
+  const RIVER_SKIP_EXIT_RADIUS = 128;
   const isNearRiverBank = (x: number, y: number, probeR: number): boolean => {
+    const midR = probeR > 40 ? probeR * 0.5 : 0;
     for (let k = 0; k < 8; k++) {
       const ang = (k / 8) * Math.PI * 2;
-      if (world.mask.at(x + Math.cos(ang) * probeR, y + Math.sin(ang) * probeR)) {
+      const cos = Math.cos(ang);
+      const sin = Math.sin(ang);
+      if (world.mask.at(x + cos * probeR, y + sin * probeR)) {
+        return true;
+      }
+      if (midR > 0 && world.mask.at(x + cos * midR, y + sin * midR)) {
         return true;
       }
     }
@@ -324,6 +336,64 @@ async function boot(): Promise<void> {
   });
 
   let fireflyMinigame: FireflyMinigame | null = null;
+  let stoneSkippingActive = false;
+  let suppressWaveKey = false;
+  const slingshotState = {
+    active: false,
+    pullStartX: 0,
+    pullStartY: 0,
+    pullCurX: 0,
+    pullCurY: 0,
+  };
+
+  const exitStoneSkipping = (playClick = false): void => {
+    if (!stoneSkippingActive && !slingshotState.active) return;
+    stoneSkippingActive = false;
+    slingshotState.active = false;
+    input.cancelSlingshot();
+    if (playClick) {
+      audio.playUiClick();
+    }
+  };
+
+  const canStartStoneSkipping = (): boolean => {
+    if (mode !== 'playing') return false;
+    if (getActiveBoat() !== null) return false;
+    if (fireflyMinigame?.getReleaseDirective()) return false;
+    if (fireflyMinigame?.getSnapshot().state === 'active') return false;
+    if (character.state === 'sit') return false;
+    if (findNearestBoardableBoat() !== null) return false;
+    if (fireflyMinigame && fireflyMinigame.getPromptState() !== 'hidden') return false;
+    if (world.mask.at(character.x, character.y)) return false;
+    return isNearRiverBank(character.x, character.y, RIVER_SKIP_ENTER_RADIUS);
+  };
+
+  const shouldKeepStoneSkipping = (): boolean => {
+    if (mode !== 'playing') return false;
+    if (getActiveBoat() !== null) return false;
+    if (fireflyMinigame?.getReleaseDirective()) return false;
+    if (fireflyMinigame?.getSnapshot().state === 'active') return false;
+    if (character.state === 'sit') return false;
+    if (world.mask.at(character.x, character.y)) return false;
+    return isNearRiverBank(character.x, character.y, RIVER_SKIP_EXIT_RADIUS);
+  };
+
+  const enterStoneSkipping = (): boolean => {
+    if (stoneSkippingActive || !canStartStoneSkipping()) return false;
+    stoneSkippingActive = true;
+    const rc = nearestRiverCoords(world.river, character.x, character.y);
+    character.glanceAt(rc.x);
+    audio.playUiClick();
+    return true;
+  };
+
+  const toggleStoneSkipping = (): boolean => {
+    if (stoneSkippingActive) {
+      exitStoneSkipping(true);
+      return true;
+    }
+    return enterStoneSkipping();
+  };
 
   const setHudVisible = (visible: boolean): void => {
     hudVisible = visible;
@@ -333,6 +403,7 @@ async function boot(): Promise<void> {
     if (!visible) {
       boatPrompt.setState('hidden');
       lanternPrompt.setState('hidden', 0, 0);
+      stoneSkipPrompt.setState('hidden');
     }
   };
 
@@ -350,6 +421,7 @@ async function boot(): Promise<void> {
     if (!current) {
       const target = findNearestBoardableBoat();
       if (!target) return false;
+      exitStoneSkipping();
       target.enter(character, tNow);
       audio.playHopSfx('splash');
       const rc = nearestRiverCoords(world.river, target.x, target.y);
@@ -377,6 +449,12 @@ async function boot(): Promise<void> {
     },
   });
 
+  const stoneSkipPrompt = new StoneSkipPromptButton({
+    onTrigger: () => {
+      toggleStoneSkipping();
+    },
+  });
+
   const fireflyHud = new FireflyHud();
   fireflyHud.setVisible(false);
 
@@ -391,7 +469,7 @@ async function boot(): Promise<void> {
   const openPauseMenu = (): void => {
     if (mode !== 'playing') return;
     mode = 'paused';
-    slingshotState.active = false;
+    exitStoneSkipping();
     input.setEnabled(false);
     setHudVisible(false);
     cinematicBars.setAmount(0);
@@ -476,6 +554,7 @@ async function boot(): Promise<void> {
     },
     onMainMenu: () => {
       mode = 'menu';
+      exitStoneSkipping();
       pauseMenu.hide();
       settingsMenu.hide();
       setHudVisible(false);
@@ -505,10 +584,23 @@ async function boot(): Promise<void> {
     },
   });
 
+  window.addEventListener('keyup', (e) => {
+    if (e.key.toLowerCase() === 'e') {
+      suppressWaveKey = false;
+    }
+  });
+  window.addEventListener('blur', () => {
+    suppressWaveKey = false;
+  });
+
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
     if (e.key === 'Escape') {
       if (mode === 'playing') {
+        if (stoneSkippingActive) {
+          exitStoneSkipping(true);
+          return;
+        }
         audio.playUiClick();
         openPauseMenu();
       } else if (mode === 'paused') {
@@ -545,9 +637,14 @@ async function boot(): Promise<void> {
           }
           marshAnimals.onPlayerWave(activeBoat.x, activeBoat.y, lightingNow.daylightFactor, true);
           spawnWorldRipple(activeBoat.x, activeBoat.y, 13, 0.75);
+        } else {
+          suppressWaveKey = true;
         }
-      } else if (!toggleBoat()) {
-        interactLantern();
+      } else if (stoneSkippingActive) {
+        exitStoneSkipping(true);
+        suppressWaveKey = true;
+      } else if (toggleBoat() || interactLantern() || enterStoneSkipping()) {
+        suppressWaveKey = true;
       }
     }
   });
@@ -754,7 +851,7 @@ const onAnimalRustleSound = (x: number, y: number): void => {
 };
 
 const notifyAnimalDisturbance = (
-  source: 'meadow' | 'woods' | 'marsh',
+  source: 'meadow' | 'woods' | 'marsh' | 'scrubland',
   x: number,
   y: number,
   radius: number
@@ -763,6 +860,7 @@ const notifyAnimalDisturbance = (
   if (source !== 'meadow') meadowAnimals.onDisturbance(x, y, radius, daylight);
   if (source !== 'woods') woodsAnimals.onDisturbance(x, y, radius);
   if (source !== 'marsh') marshAnimals.onDisturbance(x, y, radius);
+  if (source !== 'scrubland') scrublandAnimals.onDisturbance(x, y, radius);
   wildlife.onDisturbance(x, y, radius * 0.72, daylight);
   if (Math.hypot(x - character.x, y - character.y) < 170) {
     character.glanceAt(x);
@@ -807,6 +905,14 @@ const marshAnimals = new MarshAnimalSystem(world, marshAnimalFrames, propsContai
   onBrushLily: brushLilyAt,
   onStepPrint: (x, y, angle, sizeScale) => stampAnimalFootprint(x, y, angle, sizeScale),
   onStartle: (x, y, radius) => notifyAnimalDisturbance('marsh', x, y, radius),
+});
+
+const scrublandAnimals = new ScrublandAnimalSystem(world, scrublandAnimalFrames, propsContainer, {
+  onRustleFoliage: rustleFoliageAt,
+  onFoliageRustleSound: onAnimalRustleSound,
+  onDustPuff: (x, y, count) => wind.spawnPuff(x, y, count ?? 3, 'dust'),
+  onStepPrint: (x, y, angle, sizeScale) => stampAnimalFootprint(x, y, angle, sizeScale),
+  onStartle: (x, y, radius) => notifyAnimalDisturbance('scrubland', x, y, radius),
 });
 
 const cloudShadows = createCloudShadowLayer(world);
@@ -1513,14 +1619,6 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     },
   };
 
-  const slingshotState = {
-    active: false,
-    pullStartX: 0,
-    pullStartY: 0,
-    pullCurX: 0,
-    pullCurY: 0,
-  };
-
   const clientToCanvas = (clientX: number, clientY: number): { sx: number; sy: number } => {
     const rect = canvas.getBoundingClientRect();
     return { sx: clientX - rect.left, sy: clientY - rect.top };
@@ -1528,12 +1626,17 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
 
   input.setPointerSlingshotHandler({
     onStart: (clientX, clientY) => {
-      if (mode !== 'playing' || getActiveBoat() !== null || Boolean(fireflyMinigame?.getReleaseDirective())) {
+      if (
+        mode !== 'playing' ||
+        !stoneSkippingActive ||
+        getActiveBoat() !== null ||
+        Boolean(fireflyMinigame?.getReleaseDirective())
+      ) {
         return false;
       }
       const { sx, sy } = clientToCanvas(clientX, clientY);
       const { x: wx, y: wy } = cam.screenToWorld(sx, sy);
-      if (!isNearRiverBank(character.x, character.y, 175)) return false;
+      if (!isNearRiverBank(character.x, character.y, RIVER_SKIP_EXIT_RADIUS)) return false;
       if (!world.mask.at(wx, wy) && !isNearRiverBank(wx, wy, 28)) return false;
       if (Math.hypot(wx - character.x, wy - (character.y - 24)) <= 32) return false;
       slingshotState.active = true;
@@ -1683,6 +1786,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       meadowAnimals.onPlayerWave(character.x, character.y, daylight);
       woodsAnimals.onPlayerWave(character.x, character.y, daylight);
       marshAnimals.onPlayerWave(character.x, character.y, daylight);
+      scrublandAnimals.onPlayerWave(character.x, character.y, daylight);
 
       for (const node of propGrid.queryRadius(character.x, character.y, 130)) {
         const p = node.prop;
@@ -1744,6 +1848,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       meadowAnimals.onDisturbance(x, y, landRad, daylight);
       woodsAnimals.onDisturbance(x, y, landRad);
       marshAnimals.onDisturbance(x, y, nearBank ? 145 : landRad);
+      scrublandAnimals.onDisturbance(x, y, landRad);
       wildlife.onDisturbance(x, y, 85, daylight);
       moteSystem.onDisturbance(x, y, 95);
     },
@@ -1767,6 +1872,9 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       return;
     }
     if (marshAnimals.onTapWorld(wx, wy, lighting.daylightFactor)) {
+      return;
+    }
+    if (scrublandAnimals.onTapWorld(wx, wy, lighting.daylightFactor)) {
       return;
     }
 
@@ -1808,6 +1916,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
       pokePropNode(bestNode, pushX, 1.0, true, wind, audio);
       meadowAnimals.onDisturbance(wx, wy, 105, lighting.daylightFactor);
       woodsAnimals.onDisturbance(wx, wy, 105);
+      scrublandAnimals.onDisturbance(wx, wy, 105);
       wildlife.onDisturbance(wx, wy, 80, lighting.daylightFactor);
       moteSystem.onDisturbance(wx, wy, 90);
     }
@@ -1869,7 +1978,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
             characterAudio
           );
         } else {
-          character.update(dt, t, input, world, characterAudio);
+          character.update(dt, t, input, world, characterAudio, { suppressWave: suppressWaveKey });
         }
       }
       const viewBounds = cam.bounds();
@@ -1907,6 +2016,7 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     touchControls.setPhase(lighting.phase);
     boatPrompt.setPhase(lighting.phase);
     lanternPrompt.setPhase(lighting.phase);
+    stoneSkipPrompt.setPhase(lighting.phase);
     fireflyHud.setPhase(lighting.phase);
 
     fireflyMinigame?.update(dt, t, cam.bounds(), lighting, character.x, character.y, lastViewH);
@@ -1922,29 +2032,44 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     cinematicBars.setAmount(releaseActive ? releaseDir.letterbox : 0);
 
     const activeBoat = getActiveBoat();
+    if (stoneSkippingActive && !shouldKeepStoneSkipping()) {
+      exitStoneSkipping();
+    }
+
     const shouldShowHud = mode === 'playing' && !releaseActive && (activeBoat !== null || character.state !== 'sit');
     if (shouldShowHud !== hudVisible) {
       setHudVisible(shouldShowHud);
     }
 
     if (shouldShowHud) {
-      const boardableBoat = activeBoat ? null : findNearestBoardableBoat();
-      const boatState = activeBoat
-        ? activeBoat.canExit
-          ? 'exit'
-          : 'hidden'
-        : boardableBoat
-          ? 'enter'
-          : 'hidden';
-      boatPrompt.setState(boatState);
+      const fireflySnap = fireflyMinigame?.getSnapshot() ?? null;
+      if (fireflySnap) {
+        fireflyHud.update(fireflySnap);
+      }
 
-      if (fireflyMinigame) {
-        const snap = fireflyMinigame.getSnapshot();
-        fireflyHud.update(snap);
-        if (boatState === 'hidden' && activeBoat === null) {
-          lanternPrompt.setState(snap.promptState, snap.caughtCount, snap.bestScore);
+      if (stoneSkippingActive) {
+        boatPrompt.setState('hidden');
+        lanternPrompt.setState('hidden', fireflySnap?.caughtCount ?? 0, fireflySnap?.bestScore ?? 0);
+        stoneSkipPrompt.setState('exit');
+      } else {
+        const boardableBoat = activeBoat ? null : findNearestBoardableBoat();
+        const boatState = activeBoat
+          ? activeBoat.canExit
+            ? 'exit'
+            : 'hidden'
+          : boardableBoat
+            ? 'enter'
+            : 'hidden';
+        boatPrompt.setState(boatState);
+
+        if (boatState === 'hidden' && activeBoat === null && fireflySnap && fireflySnap.promptState !== 'hidden') {
+          lanternPrompt.setState(fireflySnap.promptState, fireflySnap.caughtCount, fireflySnap.bestScore);
+          stoneSkipPrompt.setState('hidden');
         } else {
-          lanternPrompt.setState('hidden', snap.caughtCount, snap.bestScore);
+          lanternPrompt.setState('hidden', fireflySnap?.caughtCount ?? 0, fireflySnap?.bestScore ?? 0);
+          stoneSkipPrompt.setState(
+            boatState === 'hidden' && activeBoat === null && canStartStoneSkipping() ? 'enter' : 'hidden'
+          );
         }
       }
     }
@@ -2034,15 +2159,32 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
         wildlife.onDisturbance(character.x, character.y, 44, lighting.daylightFactor);
       }
     }
+    const focusVx =
+      mode !== 'playing'
+        ? 0
+        : activeBoat !== null
+          ? activeBoat.vx
+          : character.vx;
+    const focusVy =
+      mode !== 'playing'
+        ? 0
+        : activeBoat !== null
+          ? activeBoat.vy
+          : character.vy;
     const animalFocus = {
       ...sitFocus,
+      vx: focusVx,
+      vy: focusVy,
+      speed: Math.hypot(focusVx, focusVy),
       daylightFactor: lighting.daylightFactor,
       inBoat: activeBoat !== null,
+      gustIntensity: gust.intensity,
     };
     wildlife.update(dt, t, viewNow, animalFocus);
     meadowAnimals.update(dt, viewNow, animalFocus, t);
     woodsAnimals.update(dt, viewNow, animalFocus, t);
     marshAnimals.update(dt, viewNow, animalFocus, t);
+    scrublandAnimals.update(dt, viewNow, animalFocus, t);
     cloudShadows.update(dt, t, lighting.cloudAlpha);
 
     updateFootprints(dt);
@@ -2092,6 +2234,12 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     get riverLife() {
       return waterLife.getSnapshot();
     },
+    get stoneSkipping() {
+      return {
+        active: stoneSkippingActive,
+        canStart: canStartStoneSkipping(),
+      };
+    },
     get wildlifeStats() {
       return wildlife.getSnapshot();
     },
@@ -2103,6 +2251,17 @@ function drawMotes(t: number, lighting: TimeLighting, focus?: MoteFocus): void {
     },
     get marshAnimals() {
       return marshAnimals.getSnapshot();
+    },
+    get scrublandAnimals() {
+      return scrublandAnimals.getSnapshot();
+    },
+    get animalAiStats() {
+      return {
+        meadow: meadowAnimals.getAiSummary(),
+        woods: woodsAnimals.getAiSummary(),
+        marsh: marshAnimals.getAiSummary(),
+        scrubland: scrublandAnimals.getAiSummary(),
+      };
     },
     get fireflyMinigame() {
       return fireflyMinigame?.getSnapshot() ?? null;

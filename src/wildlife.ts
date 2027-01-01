@@ -1,5 +1,13 @@
 import type { Graphics } from 'pixi.js';
-import { sampleLogNormal } from './animalUtils.ts';
+import {
+  type CritterBrain,
+  createCritterBrain,
+  injectBrainDisturbance,
+  injectBrainWave,
+  stepBrainPerception,
+  stepSteeringLocomotion,
+} from './animalAI.ts';
+import { buildFocusStimulus, sampleLogNormal } from './animalUtils.ts';
 import { PAL_INT } from './palette.ts';
 import { Rng, clamp } from './rng.ts';
 import { riverPoint } from './world.ts';
@@ -9,10 +17,14 @@ import type { Bounds, River, Vec2, World } from './types.ts';
 export interface WildlifeFocus {
   x: number;
   y: number;
+  vx?: number;
+  vy?: number;
+  speed?: number;
   sitting: boolean;
   chillFactor: number;
   daylightFactor?: number;
   inBoat?: boolean;
+  gustIntensity?: number;
 }
 
 export interface WildlifeCallbacks {
@@ -24,6 +36,9 @@ type ButterflyState = 'flying' | 'perched';
 interface Butterfly {
   x: number;
   y: number;
+  vx: number;
+  vy: number;
+  cruiseSpeed: number;
   homeX: number;
   homeY: number;
   sx: number;
@@ -40,12 +55,14 @@ interface Butterfly {
   flapPhase: number;
   flapSpeed: number;
   size: number;
+  sizeScale: number;
   color: number;
   accent: number;
   isMoth: boolean;
   targetIsFlower: boolean;
   visitingPlayer: boolean;
   greetTimer: number;
+  brain: CritterBrain;
 }
 
 type DragonflyState = 'darting' | 'hovering';
@@ -53,7 +70,12 @@ type DragonflyState = 'darting' | 'hovering';
 interface Dragonfly {
   x: number;
   y: number;
+  vx: number;
+  vy: number;
+  cruiseSpeed: number;
   homeIdx: number;
+  homeX: number;
+  homeY: number;
   sx: number;
   sy: number;
   cx: number;
@@ -68,10 +90,12 @@ interface Dragonfly {
   wingPhase: number;
   wingRate: number;
   size: number;
+  sizeScale: number;
   bodyColor: number;
   hoverAnchorX: number;
   hoverAnchorY: number;
   nearLily: boolean;
+  brain: CritterBrain;
 }
 
 interface Bird {
@@ -89,23 +113,6 @@ interface Bird {
   flapCycleTimer: number;
   flapping: boolean;
   color: number;
-}
-
-interface WaterStrider {
-  x: number;
-  y: number;
-  homeIdx: number;
-  sx: number;
-  sy: number;
-  tx: number;
-  ty: number;
-  u: number;
-  dartDuration: number;
-  state: 'rest' | 'dart';
-  restTimer: number;
-  angle: number;
-  phase: number;
-  size: number;
 }
 
 const BUTTERFLY_COLORS: ReadonlyArray<{ fill: number; accent: number; moth: boolean }> = [
@@ -148,7 +155,6 @@ export class WildlifeSystem {
   private readonly butterflies: Butterfly[] = [];
   private readonly dragonflies: Dragonfly[] = [];
   private readonly birds: Bird[] = [];
-  private readonly waterStriders: WaterStrider[] = [];
   private birdSpawnTimer = 1.8;
   private curiousTimer = 0.6;
   private lastDaylight = 1;
@@ -177,7 +183,6 @@ export class WildlifeSystem {
     const riverRatio = world.river.center.length / 220;
     this.initButterflies(Math.max(1, Math.round(3 * dimRatio)), Math.max(1, Math.round(3 * dimRatio)));
     this.initDragonflies(Math.max(1, Math.round(6 * riverRatio)));
-    this.initWaterStriders(Math.max(4, Math.round(14 * riverRatio)));
   }
 
   private pickNightLightTarget(fromX: number, fromY: number, focus?: WildlifeFocus): Vec2 | null {
@@ -315,12 +320,18 @@ export class WildlifeSystem {
     b.cy = (b.sy + b.ty) * 0.5 + ny * curve - this.rng.range(10, 32);
     b.u = 0;
     const sizeSpeed = Math.pow(b.size / 4.3, 0.22);
-    b.flightDuration = clamp(dist / (this.rng.range(speedRange[0], speedRange[1]) * sizeSpeed), 0.7, 7.5);
+    const speed = this.rng.range(speedRange[0], speedRange[1]) * sizeSpeed;
+    b.cruiseSpeed = speed;
+    b.vx = (dx / dist) * speed * 0.7;
+    b.vy = (dy / dist) * speed * 0.7;
+    b.brain.steerTarget = { x: tx, y: ty };
+    b.flightDuration = clamp(dist / speed, 0.7, 7.5);
     b.state = 'flying';
   }
 
   private assignButterflyFlight(b: Butterfly): void {
     b.greetTimer = 0;
+    b.brain.intention = b.brain.drives.fear > 0.55 ? 'flee' : 'forage';
     const next = this.pickNearbyPerch(
       b.x,
       b.y,
@@ -341,30 +352,24 @@ export class WildlifeSystem {
     const rSq = radius * radius;
     for (const b of this.butterflies) {
       if (!b.isMoth && daylightFactor < 0.2) continue;
-      if (b.state !== 'perched' || b.visitingPlayer) continue;
       const dx = b.x - wx;
       const dy = b.y - wy;
-      if (dx * dx + dy * dy <= rSq) {
+      const dSq = dx * dx + dy * dy;
+      if (dSq > rSq) continue;
+      injectBrainDisturbance(b.brain, wx, wy, clamp(1 - Math.sqrt(dSq) / Math.max(1, radius), 0.3, 0.9));
+      if (b.state === 'perched' && !b.visitingPlayer) {
         this.assignButterflyFlight(b);
       }
     }
     if (daylightFactor >= 0.3) {
       for (const d of this.dragonflies) {
-        if (d.state !== 'hovering') continue;
         const dx = d.x - wx;
         const dy = d.y - wy;
-        if (dx * dx + dy * dy <= rSq) {
+        const dSq = dx * dx + dy * dy;
+        if (dSq > rSq) continue;
+        injectBrainDisturbance(d.brain, wx, wy, clamp(1 - Math.sqrt(dSq) / Math.max(1, radius), 0.3, 0.9));
+        if (d.state === 'hovering') {
           this.assignDragonflyFlight(d);
-        }
-      }
-    }
-    if (daylightFactor >= 0.25) {
-      for (const s of this.waterStriders) {
-        if (s.state !== 'rest') continue;
-        const dx = s.x - wx;
-        const dy = s.y - wy;
-        if (dx * dx + dy * dy <= rSq) {
-          this.assignStriderDart(s, { x: wx, y: wy }, false);
         }
       }
     }
@@ -380,6 +385,7 @@ export class WildlifeSystem {
       if (!b.isMoth && daylightFactor < 0.25) continue;
       const dist = Math.hypot(b.x - x, b.y - y);
       if (dist < 380) {
+        injectBrainWave(b.brain, x, y, dist);
         candidates.push({ b, dist });
       }
     }
@@ -434,86 +440,7 @@ export class WildlifeSystem {
         }
       }
     }
-    if (daylightFactor >= 0.25) {
-      for (const s of this.waterStriders) {
-        if (Math.hypot(s.x - wx, s.y - wy) < 24) {
-          this.assignStriderDart(s, { x: wx, y: wy }, true);
-          return true;
-        }
-      }
-    }
     return false;
-  }
-
-  private initWaterStriders(count: number): void {
-    const n = this.river.center.length;
-    const span = Math.max(1, n - 5);
-    for (let k = 0; k < count; k++) {
-      const homeIdx = clamp(2 + ((k + this.rng.range(0.15, 0.85)) / count) * span, 2, n - 3);
-      const sideU = this.rng.chance(0.5) ? this.rng.range(0.13, 0.24) : this.rng.range(0.76, 0.87);
-      const pt = riverPoint(this.river, homeIdx, sideU);
-      if (!this.world.mask.at(pt.x, pt.y)) continue;
-      this.waterStriders.push({
-        x: pt.x,
-        y: pt.y,
-        homeIdx,
-        sx: pt.x,
-        sy: pt.y,
-        tx: pt.x,
-        ty: pt.y,
-        u: 0,
-        dartDuration: 0.24,
-        state: 'rest',
-        restTimer: this.rng.range(0.4, 2.0),
-        angle: this.rng.range(0, Math.PI * 2),
-        phase: this.rng.range(0, Math.PI * 2),
-        size: this.rng.range(3.2, 4.4),
-      });
-    }
-  }
-
-  private assignStriderDart(s: WaterStrider, awayFrom?: Vec2, emitRipple = false): void {
-    const n = this.river.center.length;
-    const minI = Math.max(2, s.homeIdx - 8);
-    const maxI = Math.min(n - 3, s.homeIdx + 8);
-    let best: Vec2 | null = null;
-    let bestScore = -Infinity;
-
-    for (let attempt = 0; attempt < 10; attempt++) {
-      const ang = this.rng.range(0, Math.PI * 2);
-      const dist = this.rng.range(24, 52);
-      const cx = s.x + Math.cos(ang) * dist;
-      const cy = s.y + Math.sin(ang) * dist * 0.78;
-      if (!this.world.mask.at(cx, cy)) continue;
-      const homePt = riverPoint(this.river, clamp(s.homeIdx, minI, maxI), 0.5);
-      const dHome = Math.hypot(cx - homePt.x, cy - homePt.y);
-      let score = -dHome * 0.25;
-      if (awayFrom) {
-        score += Math.hypot(cx - awayFrom.x, cy - awayFrom.y) * 1.5;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        best = { x: cx, y: cy };
-      }
-    }
-
-    if (!best) {
-      s.restTimer = this.rng.range(0.7, 1.5);
-      return;
-    }
-
-    s.sx = s.x;
-    s.sy = s.y;
-    s.tx = best.x;
-    s.ty = best.y;
-    s.u = 0;
-    const d = Math.hypot(best.x - s.x, best.y - s.y);
-    s.dartDuration = clamp(d / this.rng.range(125, 185), 0.16, 0.36);
-    s.angle = Math.atan2(best.y - s.y, best.x - s.x);
-    s.state = 'dart';
-    if (emitRipple) {
-      this.callbacks.onWaterRipple?.(s.x, s.y, 4.5, 0.35);
-    }
   }
 
   private recruitCuriousButterfly(focus: WildlifeFocus): void {
@@ -566,6 +493,9 @@ export class WildlifeSystem {
         const b: Butterfly = {
           x: initial.pt.x,
           y: initial.pt.y,
+          vx: 0,
+          vy: 0,
+          cruiseSpeed: 58,
           homeX: cellX,
           homeY: cellY,
           sx: initial.pt.x,
@@ -582,12 +512,14 @@ export class WildlifeSystem {
           flapPhase: this.rng.range(0, Math.PI * 2),
           flapSpeed: this.rng.range(13, 17.5) * Math.sqrt(4.3 / size),
           size,
+          sizeScale: size / 4.3,
           color: swatch.fill,
           accent: swatch.accent,
           isMoth: swatch.moth,
           targetIsFlower: initial.isFlower,
           visitingPlayer: false,
           greetTimer: 0,
+          brain: createCritterBrain(swatch.moth ? 'moth' : 'butterfly', initial.pt, size / 4.3),
         };
         this.assignButterflyFlight(b);
         b.u = this.rng.range(0, 0.9);
@@ -669,7 +601,12 @@ export class WildlifeSystem {
     d.cy = (d.sy + d.ty) * 0.5 + ny * arc;
     d.u = 0;
     const sizeSpeed = Math.pow(d.size / 6.1, 0.2);
-    d.flightDuration = clamp(dist / (this.rng.range(175, 290) * sizeSpeed), 0.45, 2.4);
+    const speed = this.rng.range(175, 290) * sizeSpeed;
+    d.cruiseSpeed = speed;
+    d.vx = (dx / dist) * speed * 0.75;
+    d.vy = (dy / dist) * speed * 0.75;
+    d.brain.steerTarget = { x: d.tx, y: d.ty };
+    d.flightDuration = clamp(dist / speed, 0.45, 2.4);
     d.state = 'darting';
   }
 
@@ -688,7 +625,12 @@ export class WildlifeSystem {
       const d: Dragonfly = {
         x: p.x,
         y: p.y,
+        vx: 0,
+        vy: 0,
+        cruiseSpeed: 220,
         homeIdx,
+        homeX: p.x,
+        homeY: p.y,
         sx: p.x,
         sy: p.y,
         cx: p.x,
@@ -703,10 +645,12 @@ export class WildlifeSystem {
         wingPhase: this.rng.range(0, Math.PI * 2),
         wingRate: 44 * Math.sqrt(6.1 / size),
         size,
+        sizeScale: size / 6.1,
         bodyColor: this.rng.pick(DRAGONFLY_COLORS),
         hoverAnchorX: p.x,
         hoverAnchorY: p.y,
         nearLily: false,
+        brain: createCritterBrain('dragonfly', p, size / 6.1),
       };
       this.assignDragonflyFlight(d);
       d.u = this.rng.range(0, 0.85);
@@ -800,14 +744,33 @@ export class WildlifeSystem {
     }
 
     // 1. Butterflies & moths
+    const baseStim = focus ? buildFocusStimulus(focus, 0) : null;
     for (const b of this.butterflies) {
       if (b.greetTimer > 0) {
         b.greetTimer = Math.max(0, b.greetTimer - dt);
       }
+      const g = sampleGust(b.x, b.y, t);
+      if (baseStim) {
+        baseStim.gustIntensity = g.intensity;
+        stepBrainPerception(
+          b.brain,
+          b.x,
+          b.y,
+          dt,
+          baseStim,
+          b.state === 'flying',
+          b.state === 'perched',
+          b.state === 'perched' && b.targetIsFlower
+        );
+      }
+
       if (b.state === 'perched') {
         b.perchTimer -= dt;
         b.flapPhase += dt * 3.2; // slow gentle wing breathing while perched
-        if (b.perchTimer <= 0) {
+        if (
+          b.perchTimer <= 0 ||
+          (!b.visitingPlayer && b.brain.drives.fear > 0.65)
+        ) {
           this.assignButterflyFlight(b);
         }
         continue;
@@ -816,15 +779,61 @@ export class WildlifeSystem {
       b.u += dt / b.flightDuration;
       b.flapPhase += dt * b.flapSpeed;
 
-      if (b.u >= 1) {
-        b.x = b.tx;
-        b.y = b.ty;
+      if (!b.visitingPlayer && b.brain.drives.fear > 0.72 && b.brain.intention !== 'flee') {
+        this.assignButterflyFlight(b);
+      }
+
+      const prevX = b.x;
+      const prevY = b.y;
+      const isFlee = b.brain.intention === 'flee' || b.brain.drives.fear > 0.55;
+      const step = stepSteeringLocomotion(b, dt, this.world, this.rng, {
+        maxSpeed: b.cruiseSpeed * (isFlee ? 1.35 : 1),
+        maxTurnRate: 5.8,
+        seekTarget: { x: b.tx, y: b.ty },
+        seekWeight: 1.55,
+        arriveRadius: 24,
+        evadeFocus:
+          !b.visitingPlayer && focus && b.brain.drives.fear > 0.35
+            ? { x: focus.x, y: focus.y, vx: focus.vx ?? 0, vy: focus.vy ?? 0 }
+            : null,
+        evadeRadius: 72,
+        evadeWeight: 2.0,
+        wanderWeight: 0.58,
+        separationRadius: 24,
+        separationWeight: 1.0,
+        cohesionWeight: 0,
+        homeWeight: b.visitingPlayer ? 0 : 0.35,
+        homeRadius: 340,
+        neighbors: this.butterflies,
+        isValidPos: (x, y) => x >= 35 && x <= this.worldW - 35 && y >= 35 && y <= this.worldH - 35,
+      });
+
+      const distRem = Math.hypot(b.tx - b.x, b.ty - b.y);
+      const env = clamp(distRem / 32, 0, 1);
+      const wobbleX = Math.sin(t * 5.2 + b.flapPhase * 0.35) * 18 * env * dt;
+      const wobbleY = Math.cos(t * 6.4 + b.flapPhase * 0.4) * 14 * env * dt;
+      b.x = clamp(b.x + wobbleX + g.vx * 0.06 * env * dt, 35, this.worldW - 35);
+      b.y = clamp(b.y + wobbleY + g.vy * 0.06 * env * dt, 35, this.worldH - 35);
+
+      const dx = b.x - prevX;
+      const dy = b.y - prevY;
+      if (dx * dx + dy * dy > 0.01) {
+        b.angle = Math.atan2(dy, dx);
+      }
+
+      if (step.arrived || step.stalled || b.u >= 1.25 || distRem < 10) {
+        if (distRem < 16) {
+          b.x = b.tx;
+          b.y = b.ty;
+        }
         const shouldPause = b.visitingPlayer || b.greetTimer > 0
           ? true
           : b.targetIsFlower
             ? this.rng.chance(0.78)
             : this.rng.chance(0.3);
         if (shouldPause) {
+          b.vx = 0;
+          b.vy = 0;
           b.state = 'perched';
           b.perchTimer = b.visitingPlayer
             ? this.rng.range(4.0, 8.5)
@@ -836,52 +845,67 @@ export class WildlifeSystem {
         } else {
           this.assignButterflyFlight(b);
         }
-        continue;
-      }
-
-      const u = b.u;
-      const inv = 1 - u;
-      const prevX = b.x;
-      const prevY = b.y;
-
-      const bx = inv * inv * b.sx + 2 * inv * u * b.cx + u * u * b.tx;
-      const by = inv * inv * b.sy + 2 * inv * u * b.cy + u * u * b.ty;
-
-      // Subtle flutter wobble and gentle wind push that fades to 0 at endpoints
-      const env = Math.sin(u * Math.PI);
-      const g = sampleGust(bx, by, t);
-      const wobbleX = Math.sin(t * 5.2 + b.flapPhase * 0.35) * 4.5 * env;
-      const wobbleY = Math.cos(t * 6.4 + b.flapPhase * 0.4) * 3.5 * env;
-
-      b.x = bx + wobbleX + g.vx * 0.08 * env;
-      b.y = by + wobbleY + g.vy * 0.08 * env;
-
-      const dx = b.x - prevX;
-      const dy = b.y - prevY;
-      if (dx * dx + dy * dy > 0.01) {
-        b.angle = Math.atan2(dy, dx);
       }
     }
 
     // 2. Dragonflies
     for (const d of this.dragonflies) {
       d.wingPhase += dt * d.wingRate;
+      if (baseStim) {
+        baseStim.gustIntensity = 0;
+        stepBrainPerception(d.brain, d.x, d.y, dt, baseStim, d.state === 'darting', d.state === 'hovering', false);
+      }
       if (d.state === 'hovering') {
         d.hoverTimer -= dt;
         d.x = d.hoverAnchorX + Math.sin(t * 14 + d.wingPhase * 0.1) * 1.4;
         d.y = d.hoverAnchorY + Math.cos(t * 11 + d.wingPhase * 0.13) * 1.1;
-        if (d.hoverTimer <= 0) {
+        if (d.hoverTimer <= 0 || d.brain.drives.fear > 0.65) {
           this.assignDragonflyFlight(d);
         }
         continue;
       }
 
       d.u += dt / d.flightDuration;
-      if (d.u >= 1) {
-        d.x = d.tx;
-        d.y = d.ty;
-        d.hoverAnchorX = d.tx;
-        d.hoverAnchorY = d.ty;
+      const prevX = d.x;
+      const prevY = d.y;
+      const isFlee = d.brain.drives.fear > 0.55;
+      const step = stepSteeringLocomotion(d, dt, this.world, this.rng, {
+        maxSpeed: d.cruiseSpeed * (isFlee ? 1.2 : 1),
+        maxTurnRate: 9.0,
+        seekTarget: { x: d.tx, y: d.ty },
+        seekWeight: 1.7,
+        arriveRadius: 30,
+        evadeFocus:
+          focus && d.brain.drives.fear > 0.38
+            ? { x: focus.x, y: focus.y, vx: focus.vx ?? 0, vy: focus.vy ?? 0 }
+            : null,
+        evadeRadius: 76,
+        evadeWeight: 1.85,
+        wanderWeight: 0.25,
+        separationRadius: 28,
+        separationWeight: 1.15,
+        cohesionWeight: 0,
+        homeWeight: 0,
+        neighbors: this.dragonflies,
+        isValidPos: (x, y) => x >= 40 && x <= this.worldW - 40 && y >= 40 && y <= this.worldH - 40,
+      });
+
+      const dx = d.x - prevX;
+      const dy = d.y - prevY;
+      if (dx * dx + dy * dy > 0.01) {
+        d.angle = Math.atan2(dy, dx);
+      }
+
+      const distRem = Math.hypot(d.tx - d.x, d.ty - d.y);
+      if (step.arrived || step.stalled || d.u >= 1.25 || distRem < 12) {
+        if (distRem < 18) {
+          d.x = d.tx;
+          d.y = d.ty;
+        }
+        d.vx = 0;
+        d.vy = 0;
+        d.hoverAnchorX = d.x;
+        d.hoverAnchorY = d.y;
         d.state = 'hovering';
         d.hoverTimer = d.nearLily ? this.rng.range(1.1, 2.6) : this.rng.range(0.6, 1.5);
         const inView =
@@ -889,59 +913,10 @@ export class WildlifeSystem {
         if (inView && !d.nearLily && this.rng.chance(0.28)) {
           this.callbacks.onWaterRipple?.(d.x, d.y, 6.5, 0.45);
         }
-        continue;
-      }
-
-      // Ease-out darting so they accelerate quickly and brake smoothly to hover
-      const e = 1 - Math.pow(1 - d.u, 2.1);
-      const inv = 1 - e;
-      const prevX = d.x;
-      const prevY = d.y;
-
-      d.x = inv * inv * d.sx + 2 * inv * e * d.cx + e * e * d.tx;
-      d.y = inv * inv * d.sy + 2 * inv * e * d.cy + e * e * d.ty;
-
-      const dx = d.x - prevX;
-      const dy = d.y - prevY;
-      if (dx * dx + dy * dy > 0.01) {
-        d.angle = Math.atan2(dy, dx);
       }
     }
 
-    // 2b. Water striders along river eddies
-    const daylightNow = focus?.daylightFactor ?? 1;
-    if (daylightNow >= 0.25) {
-      for (const s of this.waterStriders) {
-        const inView =
-          s.x >= bounds.left && s.x <= bounds.right && s.y >= bounds.top && s.y <= bounds.bottom;
-        if (s.state === 'rest') {
-          s.restTimer -= dt;
-          s.x += Math.sin(t * 1.8 + s.phase) * 2.2 * dt;
-          s.y += Math.cos(t * 1.4 + s.phase) * 1.4 * dt;
-          if (s.restTimer <= 0) {
-            this.assignStriderDart(s, undefined, inView);
-          }
-          continue;
-        }
-
-        s.u += dt / s.dartDuration;
-        if (s.u >= 1) {
-          s.x = s.tx;
-          s.y = s.ty;
-          s.state = 'rest';
-          s.restTimer = this.rng.range(0.7, 2.2);
-          if (inView) {
-            this.callbacks.onWaterRipple?.(s.x, s.y, 4.0, 0.35);
-          }
-        } else {
-          const e = 1 - Math.pow(1 - s.u, 2.2);
-          s.x = s.sx + (s.tx - s.sx) * e;
-          s.y = s.sy + (s.ty - s.sy) * e;
-        }
-      }
-    }
-
-    // 3. Birds
+    // 3. Birds (with Boids flocking when multiple birds are airborne together)
     this.birdSpawnTimer -= dt;
     if (this.birdSpawnTimer <= 0 && this.birds.length < 2) {
       this.birdSpawnTimer = this.rng.range(6.5, 13.0);
@@ -951,6 +926,47 @@ export class WildlifeSystem {
     const pad = 220;
     for (let i = this.birds.length - 1; i >= 0; i--) {
       const bird = this.birds[i];
+      if (this.birds.length > 1) {
+        let sepX = 0;
+        let sepY = 0;
+        let aliX = 0;
+        let aliY = 0;
+        let cohX = 0;
+        let cohY = 0;
+        let mates = 0;
+        for (let j = 0; j < this.birds.length; j++) {
+          if (i === j) continue;
+          const other = this.birds[j];
+          const dx = other.x - bird.x;
+          const dy = other.y - bird.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 190 || dist < 1e-3) continue;
+          mates++;
+          aliX += other.vx;
+          aliY += other.vy;
+          cohX += other.x;
+          cohY += other.y;
+          if (dist < 42) {
+            const push = (42 - dist) / 42;
+            sepX -= (dx / dist) * push;
+            sepY -= (dy / dist) * push;
+          }
+        }
+        if (mates > 0) {
+          const avgX = cohX / mates - bird.x;
+          const avgY = cohY / mates - bird.y;
+          const steerX = (aliX / mates - bird.vx) * 0.45 + avgX * 0.35 + sepX * 95;
+          const steerY = (aliY / mates - bird.vy) * 0.45 + avgY * 0.35 + sepY * 95;
+          const nvx = bird.vx + steerX * dt;
+          const nvy = bird.vy + steerY * dt;
+          const mag = Math.hypot(nvx, nvy);
+          if (mag > 1) {
+            bird.angle = Math.atan2(nvy, nvx);
+            bird.vx = Math.cos(bird.angle) * bird.speed;
+            bird.vy = Math.sin(bird.angle) * bird.speed;
+          }
+        }
+      }
       if (bird.turnRate !== 0) {
         bird.angle += bird.turnRate * dt;
         bird.vx = Math.cos(bird.angle) * bird.speed;
@@ -1030,9 +1046,6 @@ export class WildlifeSystem {
    */
   draw(g: Graphics, bounds: Bounds, daylightFactor = 1): void {
     this.drawButterflies(g, bounds, daylightFactor);
-    if (daylightFactor >= 0.25) {
-      this.drawWaterStriders(g, bounds);
-    }
     if (daylightFactor >= 0.3) {
       this.drawDragonflies(g, bounds);
     }
@@ -1041,48 +1054,8 @@ export class WildlifeSystem {
     }
   }
 
-  private drawWaterStriders(g: Graphics, bounds: Bounds): void {
-    for (const s of this.waterStriders) {
-      if (
-        s.x < bounds.left - 18 ||
-        s.x > bounds.right + 18 ||
-        s.y < bounds.top - 18 ||
-        s.y > bounds.bottom + 18
-      ) {
-        continue;
-      }
-
-      const cos = Math.cos(s.angle);
-      const sin = Math.sin(s.angle);
-      const sz = s.size;
-
-      // Tiny water shadow
-      g.ellipse(s.x + 1, s.y + 3.5, sz * 0.55, sz * 0.2);
-      g.fill({ color: PAL_INT.water.shade, alpha: 0.2 });
-
-      // Four splayed rowing legs + delicate foot dimple highlights
-      for (const side of [-1, 1] as const) {
-        for (const fore of [-0.55, 0.55] as const) {
-          const lx = s.x + (cos * fore * 0.9 - sin * side * 1.15) * sz;
-          const ly = s.y + (sin * fore * 0.9 + cos * side * 1.15) * sz;
-          g.moveTo(s.x + cos * fore * 0.25 * sz, s.y + sin * fore * 0.25 * sz);
-          g.lineTo(lx, ly);
-          g.stroke({ color: PAL_INT.inkSoft, width: 0.7, alpha: 0.65, cap: 'round' });
-          g.circle(lx, ly, 0.9);
-          g.fill({ color: PAL_INT.water.glint, alpha: 0.42 });
-        }
-      }
-
-      // Slender olive-ink body
-      g.moveTo(s.x - cos * sz * 0.6, s.y - sin * sz * 0.6);
-      g.lineTo(s.x + cos * sz * 0.65, s.y + sin * sz * 0.65);
-      g.stroke({ color: PAL_INT.ink, width: 1.35, alpha: 0.85, cap: 'round' });
-    }
-  }
-
-  getSnapshot(): { waterStriders: number; dragonflies: number; butterflies: number } {
+  getSnapshot(): { dragonflies: number; butterflies: number } {
     return {
-      waterStriders: this.waterStriders.length,
       dragonflies: this.dragonflies.length,
       butterflies: this.butterflies.length,
     };

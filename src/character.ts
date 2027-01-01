@@ -157,7 +157,14 @@ export class Character {
     }
   }
 
-  update(dt: number, t: number, input: Input, world: World, audio?: CharacterAudioHooks): void {
+  update(
+    dt: number,
+    t: number,
+    input: Input,
+    world: World,
+    audio?: CharacterAudioHooks,
+    options?: { suppressWave?: boolean }
+  ): void {
     const prevX = this.x;
     const prevY = this.y;
     const k = input.keys;
@@ -173,7 +180,7 @@ export class Character {
     const waveDown = k.has('e');
     const sitDown = k.has('c');
     const hopDown = k.has(' ');
-    const wavePressed = waveDown && !this.prevWaveKey;
+    const wavePressed = waveDown && !this.prevWaveKey && !options?.suppressWave;
     const sitPressed = sitDown && !this.prevSitKey;
     const hopPressed = hopDown && !this.prevHopKey;
     this.prevWaveKey = waveDown;

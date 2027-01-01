@@ -64,6 +64,30 @@ SHEETS = {
         "pad_top": 14,
         "pad_bottom": 6,
     },
+    "lizard": {
+        "src": RAW_DIR / "scrubland-lizard-sheet.png",
+        "frames": ["idle", "bask", "dart-1", "dart-2"],
+        "target_idle_h": 54,
+        "pad_x": 16,
+        "pad_top": 12,
+        "pad_bottom": 6,
+    },
+    "hedgehog": {
+        "src": RAW_DIR / "woods-hedgehog-sheet.png",
+        "frames": ["idle", "curl", "waddle-1", "waddle-2"],
+        "target_idle_h": 54,
+        "pad_x": 14,
+        "pad_top": 12,
+        "pad_bottom": 6,
+    },
+    "turtle": {
+        "src": RAW_DIR / "marsh-turtle-sheet.png",
+        "frames": ["idle", "bask", "crawl-1", "swim"],
+        "target_idle_h": 58,
+        "pad_x": 16,
+        "pad_top": 12,
+        "pad_bottom": 6,
+    },
 }
 
 

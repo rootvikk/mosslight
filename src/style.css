@@ -638,8 +638,7 @@ html, body {
 }
 
 .touch-controls,
-.boat-prompt-btn,
-.lantern-prompt-btn,
+.action-prompt-btn,
 .firefly-hud {
   --hud-ring: #e7f68c;
   --hud-bg: rgba(98, 102, 82, 0.78);
@@ -657,8 +656,7 @@ html, body {
 }
 
 .touch-controls[data-phase="afternoon"],
-.boat-prompt-btn[data-phase="afternoon"],
-.lantern-prompt-btn[data-phase="afternoon"],
+.action-prompt-btn[data-phase="afternoon"],
 .firefly-hud[data-phase="afternoon"] {
   --hud-ring: #FFC280;
   --hud-bg: rgba(108, 92, 76, 0.80);
@@ -676,8 +674,7 @@ html, body {
 }
 
 .touch-controls[data-phase="evening"],
-.boat-prompt-btn[data-phase="evening"],
-.lantern-prompt-btn[data-phase="evening"],
+.action-prompt-btn[data-phase="evening"],
 .firefly-hud[data-phase="evening"] {
   --hud-ring: #B0B6DE;
   --hud-bg: rgba(74, 78, 108, 0.80);
@@ -695,8 +692,7 @@ html, body {
 }
 
 .touch-controls[data-phase="night"],
-.boat-prompt-btn[data-phase="night"],
-.lantern-prompt-btn[data-phase="night"],
+.action-prompt-btn[data-phase="night"],
 .firefly-hud[data-phase="night"] {
   --hud-ring: #B4ACE3;
   --hud-bg: rgba(72, 66, 110, 0.82);
@@ -839,8 +835,7 @@ html, body {
   outline-offset: 4px;
 }
 
-.boat-prompt-btn,
-.lantern-prompt-btn {
+.action-prompt-btn {
   position: fixed;
   left: 50%;
   bottom: 24px;
@@ -871,32 +866,27 @@ html, body {
     color 0.25s ease;
 }
 
-.boat-prompt-btn:hover,
-.lantern-prompt-btn:hover {
+.action-prompt-btn:hover {
   background: var(--hud-bg-hover);
 }
 
-.boat-prompt-btn:active,
-.lantern-prompt-btn:active {
+.action-prompt-btn:active {
   transform: translateX(-50%) scale(0.95);
 }
 
-.boat-prompt-btn:focus-visible,
-.lantern-prompt-btn:focus-visible {
+.action-prompt-btn:focus-visible {
   outline: 2px solid var(--hud-ring);
   outline-offset: 4px;
 }
 
-.boat-prompt-btn.is-hidden,
-.lantern-prompt-btn.is-hidden {
+.action-prompt-btn.is-hidden {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transform: translateX(-50%) translateY(6px);
 }
 
-.boat-prompt-btn__key,
-.lantern-prompt-btn__key {
+.action-prompt-btn__key {
   display: inline-grid;
   place-items: center;
   min-width: 22px;
@@ -911,28 +901,24 @@ html, body {
 }
 
 @media (pointer: coarse) {
-  .boat-prompt-btn,
-  .lantern-prompt-btn {
+  .action-prompt-btn {
     bottom: 102px;
     padding: 11px 20px;
     font-size: 15px;
   }
 
-  .boat-prompt-btn__key,
-  .lantern-prompt-btn__key {
+  .action-prompt-btn__key {
     display: none;
   }
 }
 
-.has-touch-ui .boat-prompt-btn,
-.has-touch-ui .lantern-prompt-btn {
+.has-touch-ui .action-prompt-btn {
   bottom: 102px;
   padding: 11px 20px;
   font-size: 15px;
 }
 
-.has-touch-ui .boat-prompt-btn__key,
-.has-touch-ui .lantern-prompt-btn__key {
+.has-touch-ui .action-prompt-btn__key {
   display: none;
 }
 

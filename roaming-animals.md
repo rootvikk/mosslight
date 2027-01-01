@@ -24,7 +24,7 @@ A curated list of roaming ground and water animals tailored to **Mosslight's** c
 *Cooler, shaded forest with dense trees, logs, and mushrooms.*
 
 - [x] **Squirrel** *(warm russet or grey-brown)* — Scurries between tree trunks and stumps, pausing upright with a curled tail. (`assets/sprites/animals/squirrel/`, `src/woodsAnimals.ts`)
-- **Hedgehog** — Slow, cozy waddle along mossy ground and near fallen logs; curls slightly if startled.
+- [x] **Hedgehog** — Slow, cozy waddle along mossy ground and near fallen logs; curls slightly if startled. (`assets/sprites/animals/hedgehog/`, `src/woodsAnimals.ts`)
 - **Fawn / Small Deer** — Quietly grazes in deeper forest clearings and trots away gently when approached.
 - **Badger** — Stocky, low-slung dusk/nocturnal roamer foraging near roots and rocks.
 
@@ -34,7 +34,7 @@ A curated list of roaming ground and water animals tailored to **Mosslight's** c
 *Wet banks, reeds, lily pads, and slow-moving river.*
 
 - [x] **Mallard Duck / Duckling** — Waddles along muddy banks and paddles across the river/lily pond, leaving subtle water ripples. (`assets/sprites/animals/duck/`, `src/marshAnimals.ts`)
-- **Pond Turtle / Terrapin** — Slowly crawls on riverbanks or suns itself on flat stones and logs near the water.
+- [x] **Pond Turtle / Terrapin** — Slowly crawls on riverbanks or suns itself on flat stones and logs near the water. (`assets/sprites/animals/turtle/`, `src/marshAnimals.ts`)
 - **Small Frog / Toad** — Hops near reeds and lily banks (kept smaller and simpler than the `cozy-frog` player avatar so it reads clearly as a wild critter).
 - **Heron / Egret** — Tall, calm wading bird standing in shallow banks or taking slow, graceful steps along the shore.
 
@@ -43,7 +43,7 @@ A curated list of roaming ground and water animals tailored to **Mosslight's** c
 ## 4. Warm Scrubland (`scrubland`)
 *Drier, sandy patches, warm stones, and low scrub bushes.*
 
-- **Lizard / Skink** — Basks on warm boulders (`stone1`/`stone2`) and darts into scrub bushes when approached.
+- [x] **Lizard / Skink** — Basks on warm boulders (`stone1`/`stone2`) and darts into scrub bushes when approached. (`assets/sprites/animals/lizard/`, `src/scrublandAnimals.ts`)
 - **Box Tortoise** — Slow, steady roamer with a chunky rounded shell that fits the bold-outline art style well.
 - **Quail** *(or small ground bird)* — Trots in little stops and starts between dry grass and rocks.
 
@@ -55,6 +55,6 @@ Best candidates to generate first—they cover every biome and have strong, read
 1. [x] **Rabbit** (`meadow`) — implemented in `src/meadowAnimals.ts`
 2. [x] **Squirrel** (`woods`) — implemented in `src/woodsAnimals.ts`
 3. [x] **Duck** (`marsh` / river) — implemented in `src/marshAnimals.ts`
-4. **Hedgehog** (`woods` / `meadow` edge)
-5. **Pond Turtle** (`marsh` / banks)
-6. **Lizard** (`scrubland`)
+4. [x] **Hedgehog** (`woods` / `meadow` edge) — implemented in `src/woodsAnimals.ts`
+5. [x] **Pond Turtle** (`marsh` / banks) — implemented in `src/marshAnimals.ts`
+6. [x] **Lizard** (`scrubland`) — implemented in `src/scrublandAnimals.ts`

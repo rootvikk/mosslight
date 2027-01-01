@@ -73,8 +73,11 @@ interface GameDebugHandle {
     leapingFish: number;
     totalSkipsLaunched: number;
   };
+  stoneSkipping?: {
+    active: boolean;
+    canStart: boolean;
+  };
   wildlifeStats?: {
-    waterStriders: number;
     dragonflies: number;
     butterflies: number;
   };
@@ -121,17 +124,35 @@ interface GameDebugHandle {
     total: number;
     visible: number;
     squirrels: number;
+    hedgehogs: number;
     sizes: {
       squirrel: number[];
+      hedgehog: number[];
     };
   };
   marshAnimals?: {
     total: number;
     visible: number;
     ducks: number;
+    turtles: number;
     sizes: {
       duck: number[];
+      turtle: number[];
     };
+  };
+  scrublandAnimals?: {
+    total: number;
+    visible: number;
+    lizards: number;
+    sizes: {
+      lizard: number[];
+    };
+  };
+  animalAiStats?: {
+    meadow: { intentions: Record<string, number>; avgFear: number; avgHabituation: number };
+    woods: { intentions: Record<string, number>; avgFear: number; avgHabituation: number };
+    marsh: { intentions: Record<string, number>; avgFear: number; avgHabituation: number };
+    scrubland: { intentions: Record<string, number>; avgFear: number; avgHabituation: number };
   };
 }
 
@@ -1338,57 +1359,100 @@ test('renders basic gray overlay shadow for character across poses, hops, and bo
   expect(session.errors).toEqual([]);
 });
 
-test('river slingshot skips pebbles, waves at riverside without spawning boats, and supports boat power-stroke', async ({
+test('river slingshot requires Stone Skipping capsule, respects boat priority, and supports boat power-stroke', async ({
   page,
 }) => {
   const session = await openGame(page);
   await enterMeadow(page);
 
-  // Move slightly toward the bank so character is well within shoreline skip range
+  const boatPrompt = page.locator('.boat-prompt-btn');
+  const skipPrompt = page.locator('.stone-skip-prompt-btn');
+
+  // Walk to the riverbank clear of moored boats & lanterns so Stone Skipping capsule appears
   await page.keyboard.down('KeyA');
-  await waitForFrames(page, 18);
+  await waitForFrames(page, 22);
   await page.keyboard.up('KeyA');
-
-  // Verify water striders spawned along river eddies
-  const striderCount = await page.evaluate(
-    () => (window as unknown as { __game: GameDebugHandle }).__game.wildlifeStats?.waterStriders ?? 0
-  );
-  expect(striderCount).toBeGreaterThan(0);
-
-  // Click-and-drag from a visible river water point back toward the bank to skip a pebble
-  const riverStart = await page.evaluate(() => {
-    const g = (window as unknown as { __game: GameDebugHandle }).__game;
-    for (const pt of g.world.river.center) {
-      if (!g.world.mask.at(pt.x, pt.y)) continue;
-      const sx = g.cam.viewW / 2 + (pt.x - g.cam.x) * g.cam.zoom;
-      const sy = g.cam.viewH / 2 + (pt.y - g.cam.y) * g.cam.zoom;
-      if (sx > 120 && sx < g.cam.viewW - 180 && sy > 100 && sy < g.cam.viewH - 100) {
-        return {
-          sx,
-          sy,
-          pullX: g.character.x > pt.x ? sx + 100 : sx - 100,
-          pullY: sy + 18,
-          camX: g.cam.x,
-          camY: g.cam.y,
-        };
-      }
-    }
-    return null;
-  });
-  expect(riverStart).not.toBeNull();
-
-  await page.mouse.move(riverStart!.sx, riverStart!.sy);
-  await page.mouse.down();
-  await page.mouse.move(riverStart!.pullX, riverStart!.pullY, { steps: 8 });
-  await page.mouse.up();
-
+  await page.keyboard.down('KeyW');
   await expect
     .poll(async () =>
-      page.evaluate(
-        () => (window as unknown as { __game: GameDebugHandle }).__game.riverLife?.totalSkipsLaunched ?? 0
-      )
+      page.evaluate(() => {
+        const g = (window as unknown as { __game: GameDebugHandle }).__game;
+        return (
+          !g.boat.canBoard &&
+          !(g.fireflyMinigame?.nearLantern ?? false) &&
+          Boolean(g.stoneSkipping?.canStart) &&
+          !g.stoneSkipping?.active
+        );
+      })
     )
-    .toBeGreaterThanOrEqual(1);
+    .toBe(true);
+  await page.keyboard.up('KeyW');
+
+  await expect(boatPrompt).toHaveClass(/is-hidden/);
+  await expect(skipPrompt).not.toHaveClass(/is-hidden/);
+  await expect(skipPrompt).toContainText('Stone Skipping');
+
+  const getVisibleRiverPoint = async () =>
+    page.evaluate(() => {
+      const g = (window as unknown as { __game: GameDebugHandle }).__game;
+      for (const pt of g.world.river.center) {
+        if (!g.world.mask.at(pt.x, pt.y)) continue;
+        const sx = g.cam.viewW / 2 + (pt.x - g.cam.x) * g.cam.zoom;
+        const sy = g.cam.viewH / 2 + (pt.y - g.cam.y) * g.cam.zoom;
+        if (sx > 120 && sx < g.cam.viewW - 180 && sy > 100 && sy < g.cam.viewH - 100) {
+          return {
+            sx,
+            sy,
+            pullX: g.character.x > pt.x ? sx + 100 : sx - 100,
+            pullY: sy + 18,
+            camX: g.cam.x,
+            camY: g.cam.y,
+          };
+        }
+      }
+      return null;
+    });
+
+  // Dragging directly on the river BEFORE activating Stone Skipping must NOT launch a pebble
+  const riverBefore = await getVisibleRiverPoint();
+  expect(riverBefore).not.toBeNull();
+  await page.mouse.move(riverBefore!.sx, riverBefore!.sy);
+  await page.mouse.down();
+  await page.mouse.move(riverBefore!.pullX, riverBefore!.pullY, { steps: 8 });
+  await page.mouse.up();
+  await waitForFrames(page, 4);
+
+  const skipsBeforeUnlock = await page.evaluate(
+    () => (window as unknown as { __game: GameDebugHandle }).__game.riverLife?.totalSkipsLaunched ?? 0
+  );
+  expect(skipsBeforeUnlock).toBe(0);
+
+  // Clicking the Stone Skipping capsule activates multi-throw mode and updates the label
+  await skipPrompt.click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.stoneSkipping?.active ?? false)
+    )
+    .toBe(true);
+  await expect(skipPrompt).toContainText('Stop Skipping');
+
+  // Dragging from river water toward the bank now launches multiple pebbles cleanly
+  const riverStart = await getVisibleRiverPoint();
+  expect(riverStart).not.toBeNull();
+  for (let throwIdx = 1; throwIdx <= 2; throwIdx++) {
+    await page.mouse.move(riverStart!.sx, riverStart!.sy);
+    await page.mouse.down();
+    await page.mouse.move(riverStart!.pullX, riverStart!.pullY, { steps: 8 });
+    await page.mouse.up();
+
+    await expect
+      .poll(async () =>
+        page.evaluate(
+          () => (window as unknown as { __game: GameDebugHandle }).__game.riverLife?.totalSkipsLaunched ?? 0
+        )
+      )
+      .toBeGreaterThanOrEqual(throwIdx);
+  }
 
   // Ensure slingshot drag did not hijack into a large camera pan
   const camDrift = await page.evaluate(
@@ -1400,24 +1464,94 @@ test('river slingshot skips pebbles, waves at riverside without spawning boats, 
   );
   expect(camDrift).toBeLessThan(8);
 
-  // Step north along the shore clear of the moored boat & lantern and verify E only triggers Wave
-  await page.keyboard.down('KeyW');
+  // Clicking Stop Skipping exits Stone Skipping mode without throwing on subsequent drags
+  await skipPrompt.click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.stoneSkipping?.active ?? false)
+    )
+    .toBe(false);
+  await expect(skipPrompt).toContainText('Stone Skipping');
+
+  const skipsAfterExit = await page.evaluate(
+    () => (window as unknown as { __game: GameDebugHandle }).__game.riverLife?.totalSkipsLaunched ?? 0
+  );
+  const riverAfterExit = await getVisibleRiverPoint();
+  expect(riverAfterExit).not.toBeNull();
+  await page.mouse.move(riverAfterExit!.sx, riverAfterExit!.sy);
+  await page.mouse.down();
+  await page.mouse.move(riverAfterExit!.pullX, riverAfterExit!.pullY, { steps: 8 });
+  await page.mouse.up();
+  await waitForFrames(page, 4);
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __game: GameDebugHandle }).__game.riverLife?.totalSkipsLaunched ?? 0
+    )
+  ).toBe(skipsAfterExit);
+
+  // Pressing E on desktop while Stone Skipping capsule is shown toggles Stone Skipping without waving,
+  // and Esc exits Stone Skipping without opening the pause menu
+  await page.keyboard.press('e');
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.stoneSkipping?.active ?? false)
+    )
+    .toBe(true);
+  expect((await readGameState(page)).charState).toBe('idle');
+
+  await page.keyboard.press('Escape');
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.stoneSkipping?.active ?? false)
+    )
+    .toBe(false);
+  await expect(page.locator('.pause-menu')).toHaveClass(/is-hidden/);
+
+  // Re-enter via E, then verify sitting ('c') automatically exits Stone Skipping
+  await page.keyboard.press('e');
+  await expect
+    .poll(async () =>
+      page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.stoneSkipping?.active ?? false)
+    )
+    .toBe(true);
+  await page.keyboard.press('c');
+  await expect.poll(async () => (await readGameState(page)).charState).toBe('sit');
+  expect(
+    await page.evaluate(() => (window as unknown as { __game: GameDebugHandle }).__game.stoneSkipping?.active ?? false)
+  ).toBe(false);
+  await page.keyboard.press('c');
+  await expect.poll(async () => (await readGameState(page)).charState).toBe('idle');
+
+  // Walk inland clear of river, boats & lanterns and verify E triggers Wave
+  await page.keyboard.down('KeyD');
   await expect
     .poll(async () =>
       page.evaluate(() => {
         const g = (window as unknown as { __game: GameDebugHandle }).__game;
-        return !g.boat.canBoard && !(g.fireflyMinigame?.nearLantern ?? false);
+        return (
+          !g.boat.canBoard &&
+          !(g.fireflyMinigame?.nearLantern ?? false) &&
+          !(g.stoneSkipping?.canStart ?? false)
+        );
       })
     )
     .toBe(true);
-  await page.keyboard.up('KeyW');
+  await page.keyboard.up('KeyD');
 
+  await expect(skipPrompt).toHaveClass(/is-hidden/);
   await page.keyboard.press('e');
   await expect.poll(async () => (await readGameState(page)).charState).toBe('wave');
 
-  // Walk back down toward the moored boat, board it, and test Space power-stroke + night reflection cycle
+  // Walk back down toward the moored boat; Enter Boat takes priority and hides Stone Skipping
   await page.keyboard.down('KeyS');
-  await waitForFrames(page, 30);
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const g = (window as unknown as { __game: GameDebugHandle }).__game;
+        return g.boat.disembarkPt ? g.character.y >= g.boat.disembarkPt.y - 12 : false;
+      })
+    )
+    .toBe(true);
   await page.keyboard.up('KeyS');
   await page.keyboard.down('KeyA');
   await expect
@@ -1426,6 +1560,9 @@ test('river slingshot skips pebbles, waves at riverside without spawning boats, 
     )
     .toBe(true);
   await page.keyboard.up('KeyA');
+
+  await expect(boatPrompt).not.toHaveClass(/is-hidden/);
+  await expect(skipPrompt).toHaveClass(/is-hidden/);
 
   await page.keyboard.press('e');
   await expect
@@ -1538,12 +1675,14 @@ test.describe('Mosslight mobile touch UI', () => {
     await expect(sitBtn).not.toHaveClass(/is-active/);
     await expect(sitBtn).toHaveAttribute('aria-pressed', 'false');
 
-    // Time-of-day cycling updates phase attribute on touch controls and boat prompt
+    // Time-of-day cycling updates phase attribute on touch controls, boat prompt, and stone skipping prompt
     const boatPrompt = page.locator('.boat-prompt-btn');
+    const stoneSkipPrompt = page.locator('.stone-skip-prompt-btn');
     for (const nextPhase of ['afternoon', 'evening', 'night', 'morning'] as const) {
       await page.keyboard.press('t');
       await expect(touchControls).toHaveAttribute('data-phase', nextPhase);
       await expect(boatPrompt).toHaveAttribute('data-phase', nextPhase);
+      await expect(stoneSkipPrompt).toHaveAttribute('data-phase', nextPhase);
     }
 
     // Walking near the river bank reveals Enter Boat above the touch arc without overlap
@@ -1555,6 +1694,7 @@ test.describe('Mosslight mobile touch UI', () => {
       .toBe(true);
     await page.keyboard.up('a');
     await expect(boatPrompt).not.toHaveClass(/is-hidden/);
+    await expect(stoneSkipPrompt).toHaveClass(/is-hidden/);
 
     const [boatBox, waveBox] = await Promise.all([boatPrompt.boundingBox(), waveBtn.boundingBox()]);
     expect(boatBox).not.toBeNull();
@@ -1562,6 +1702,28 @@ test.describe('Mosslight mobile touch UI', () => {
     const overlapsHoriz = boatBox!.x < waveBox!.x + waveBox!.width && boatBox!.x + boatBox!.width > waveBox!.x;
     const overlapsVert = boatBox!.y < waveBox!.y + waveBox!.height && boatBox!.y + boatBox!.height > waveBox!.y;
     expect(overlapsHoriz && overlapsVert).toBe(false);
+
+    // Stepping north along the river edge away from the boat reveals Stone Skipping cleanly
+    await page.keyboard.down('w');
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const g = (window as unknown as { __game: GameDebugHandle }).__game;
+          return !g.boat.canBoard && Boolean(g.stoneSkipping?.canStart);
+        })
+      )
+      .toBe(true);
+    await page.keyboard.up('w');
+    await expect(boatPrompt).toHaveClass(/is-hidden/);
+    await expect(stoneSkipPrompt).not.toHaveClass(/is-hidden/);
+    await expect(stoneSkipPrompt).toContainText('Stone Skipping');
+    await expect(stoneSkipPrompt.locator('.stone-skip-prompt-btn__key')).toBeHidden();
+
+    // Tapping Stone Skipping toggles to Stop Skipping, and tapping again exits
+    await stoneSkipPrompt.tap();
+    await expect(stoneSkipPrompt).toContainText('Stop Skipping');
+    await stoneSkipPrompt.tap();
+    await expect(stoneSkipPrompt).toContainText('Stone Skipping');
 
     // Joystick and action buttons sit comfortably inward/upward from viewport edges without crowding settings
     const [padBox, hopBox, sitBox, settingsBox] = await Promise.all([
@@ -1592,7 +1754,7 @@ test.describe('Mosslight mobile touch UI', () => {
     expect(rendererInfo.resolution).toBeCloseTo(rendererInfo.expectedResolution, 3);
     expect(rendererInfo.maxFPS).toBe(0);
 
-    for (const btn of [hopBtn, waveBtn, sitBtn, boatPrompt, page.locator('.hud-settings-btn')]) {
+    for (const btn of [hopBtn, waveBtn, sitBtn, boatPrompt, stoneSkipPrompt, page.locator('.hud-settings-btn')]) {
       await expect(btn).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)');
       await expect(btn).toHaveCSS('user-select', 'none');
     }
@@ -1965,8 +2127,10 @@ test.describe('Mosslight mobile touch UI', () => {
 
     expect(woodsSnapshot).not.toBeNull();
     expect(woodsSnapshot!.squirrels).toBeGreaterThan(0);
-    expect(woodsSnapshot!.total).toBe(woodsSnapshot!.squirrels);
+    expect(woodsSnapshot!.hedgehogs).toBeGreaterThan(0);
+    expect(woodsSnapshot!.total).toBe(woodsSnapshot!.squirrels + woodsSnapshot!.hedgehogs);
     assertSpeciesSizeDiversity(woodsSnapshot!.sizes.squirrel, woodsSnapshot!.squirrels);
+    assertSpeciesSizeDiversity(woodsSnapshot!.sizes.hedgehog, woodsSnapshot!.hedgehogs);
 
     const marshSnapshot = await page.evaluate(() => {
       const game = (window as unknown as { __game?: GameDebugHandle }).__game;
@@ -1975,16 +2139,46 @@ test.describe('Mosslight mobile touch UI', () => {
 
     expect(marshSnapshot).not.toBeNull();
     expect(marshSnapshot!.ducks).toBeGreaterThan(0);
-    expect(marshSnapshot!.total).toBe(marshSnapshot!.ducks);
+    expect(marshSnapshot!.turtles).toBeGreaterThan(0);
+    expect(marshSnapshot!.total).toBe(marshSnapshot!.ducks + marshSnapshot!.turtles);
     assertSpeciesSizeDiversity(marshSnapshot!.sizes.duck, marshSnapshot!.ducks);
+    assertSpeciesSizeDiversity(marshSnapshot!.sizes.turtle, marshSnapshot!.turtles);
 
-    // Wave and move briefly to exercise critter reactions and AI updates
+    const scrublandSnapshot = await page.evaluate(() => {
+      const game = (window as unknown as { __game?: GameDebugHandle }).__game;
+      return game?.scrublandAnimals ?? null;
+    });
+
+    expect(scrublandSnapshot).not.toBeNull();
+    expect(scrublandSnapshot!.lizards).toBeGreaterThan(0);
+    expect(scrublandSnapshot!.total).toBe(scrublandSnapshot!.lizards);
+    assertSpeciesSizeDiversity(scrublandSnapshot!.sizes.lizard, scrublandSnapshot!.lizards);
+
+    // Wave, sit calmly, and move/hop to exercise critter Hybrid AI reactions
     await page.keyboard.press('e');
+    await waitForFrames(page, 10);
+    await page.keyboard.press('c');
+    await waitForFrames(page, 15);
+    await page.keyboard.press('c');
+    await page.keyboard.press(' ');
     await waitForFrames(page, 10);
     await page.keyboard.down('KeyD');
     await waitForFrames(page, 15);
     await page.keyboard.up('KeyD');
     await waitForFrames(page, 10);
+
+    const aiStats = await page.evaluate(() => {
+      const game = (window as unknown as { __game?: GameDebugHandle }).__game;
+      return game?.animalAiStats ?? null;
+    });
+    expect(aiStats).not.toBeNull();
+    const sumIntentions = (counts: Record<string, number>) =>
+      Object.values(counts).reduce((a, b) => a + b, 0);
+    expect(sumIntentions(aiStats!.meadow.intentions)).toBe(meadowSnapshot!.total);
+    expect(sumIntentions(aiStats!.woods.intentions)).toBe(woodsSnapshot!.total);
+    expect(sumIntentions(aiStats!.marsh.intentions)).toBe(marshSnapshot!.total);
+    expect(sumIntentions(aiStats!.scrubland.intentions)).toBe(scrublandSnapshot!.total);
+    expect(aiStats!.meadow.avgHabituation).toBeGreaterThan(0);
 
     expect(session.errors).toEqual([]);
   });

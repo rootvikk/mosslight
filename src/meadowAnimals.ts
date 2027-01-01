@@ -2,27 +2,39 @@ import { Container, Texture } from 'pixi.js';
 import { Rng, clamp, lerp } from './rng.ts';
 import { biomeWeightsAt, isWalkable } from './world.ts';
 import {
+  type CritterIntention,
+  injectBrainDisturbance,
+  injectBrainWave,
+  isLandWithinMargin,
+  queryLocalAnchors,
+  recordThreatMemory,
+  selectUtilityIntention,
+  stepSteeringLocomotion,
+} from './animalAI.ts';
+import {
   BaseCritter,
   CohortSpec,
   SpeciesSizeProfile,
-  TargetBias,
   collectRoundedSizes,
   createBaseCritter,
   createCohortSampler,
   findCompanionSite,
   findNearestAnchor,
   generatePoissonBiomePoints,
+  isNearThreatMemory,
   loadSpeciesFrames,
   notifyMentorMoved,
-  pickBiomeWalkableTarget,
+  pickBiomeSteeredTarget,
   pickTrailingSpot,
+  propagateBrainStartle,
   sampleAnimalVariation,
   stepIdleLook,
-  stepWindReaction,
+  summarizeCritterBrains,
   syncCritterTransform,
+  syncFacingFromVelocity,
   tickCritterCommon,
-  triggerStartleCascade,
   tryPeerInteraction,
+  updateCritterBrainAndWind,
 } from './animalUtils.ts';
 import type { Bounds, Vec2, World } from './types.ts';
 import type { WildlifeFocus } from './wildlife.ts';
@@ -73,6 +85,7 @@ interface MouseCritter extends BaseCritter {
   species: 'mouse';
   state: 'idle' | 'sniff' | 'scurry';
   scurryPhase: number;
+  briskMove: boolean;
 }
 
 type MeadowCritter = RabbitCritter | SongbirdCritter | MouseCritter;
@@ -309,25 +322,29 @@ export class MeadowAnimalSystem {
     return result;
   }
 
-  private pickWalkableTarget(
+  private pickSteeredMeadowTarget(
     c: BaseCritter,
+    intention: CritterIntention,
     minDist: number,
     maxDist: number,
     pool: Vec2[],
-    bias?: Vec2 | TargetBias
+    focus?: WildlifeFocus,
+    idealApproachDist = 66
   ): Vec2 | null {
     const spanScale = Math.pow(c.sizeScale, 0.4);
-    return pickBiomeWalkableTarget(
+    return pickBiomeSteeredTarget(
       this.world,
       this.rng,
       c,
+      intention,
       minDist * spanScale,
       maxDist * spanScale,
       pool,
       'meadow',
       0.35,
       this.critters,
-      bias
+      focus,
+      idealApproachDist
     );
   }
 
@@ -383,6 +400,7 @@ export class MeadowAnimalSystem {
         species: 'mouse',
         state: 'idle',
         scurryPhase: 0,
+        briskMove: false,
       };
     }
     this.critters.push(critter);
@@ -450,13 +468,20 @@ export class MeadowAnimalSystem {
     m.sy = m.y;
     m.tx = target.x;
     m.ty = target.y;
+    m.brain.steerTarget = target;
     m.startPerchZ = m.perchZ;
     m.targetPerchZ = 0;
     m.zOverride = null;
     const dx = target.x - m.x;
     if (Math.abs(dx) > 2) m.facingLeft = dx < 0;
     const dist = Math.hypot(dx, target.y - m.y);
-    m.moveDuration = clamp(dist / ((brisk ? 165 : 115) * m.speedScale), 0.32, 1.22);
+    const speed = (brisk ? 165 : 115) * m.speedScale;
+    if (dist > 1e-2) {
+      m.vx = (dx / dist) * speed * 0.45;
+      m.vy = ((target.y - m.y) / dist) * speed * 0.45;
+    }
+    m.briskMove = brisk;
+    m.moveDuration = clamp(dist / speed, 0.36, 1.45);
     m.u = 0;
     m.scurryPhase = 0;
     m.state = 'scurry';
@@ -470,18 +495,43 @@ export class MeadowAnimalSystem {
     if (daylightFactor < 0.2) return;
     for (const c of this.critters) {
       const dist = Math.hypot(c.x - x, c.y - y);
-      if (dist > 220) continue;
+      const reaction = injectBrainWave(c.brain, x, y, dist);
+      if (reaction === 'ignore') continue;
+      if (reaction === 'alert') {
+        c.facingLeft = x < c.x;
+        continue;
+      }
       if (c.species === 'rabbit' && c.state !== 'hop') {
-        const target = this.pickWalkableTarget(c, 35, 85, this.forageAnchors);
-        if (target) {
+        c.facingLeft = x < c.x;
+        const target = this.pickSteeredMeadowTarget(
+          c,
+          'curious',
+          28,
+          75,
+          this.forageAnchors,
+          { x, y, sitting: true, chillFactor: 1 },
+          72
+        );
+        if (target && this.rng.chance(0.65)) {
           c.hopsRemaining = 0;
           this.startRabbitHop(c, target, false);
         }
       } else if (c.species === 'songbird' && c.state !== 'flutter') {
-        const target = this.pickWalkableTarget(c, 30, 70, this.forageAnchors);
-        if (target) {
+        c.facingLeft = x < c.x;
+        const target = this.pickSteeredMeadowTarget(
+          c,
+          'curious',
+          26,
+          68,
+          this.forageAnchors,
+          { x, y, sitting: true, chillFactor: 1 },
+          60
+        );
+        if (target && this.rng.chance(0.75)) {
           this.startBirdMove(c, target, false, daylightFactor);
         }
+      } else if (c.species === 'mouse' && c.state !== 'scurry') {
+        c.facingLeft = x < c.x;
       }
     }
   }
@@ -493,8 +543,11 @@ export class MeadowAnimalSystem {
     emitCascade: boolean
   ): boolean {
     c.sheltered = false;
+    c.brain.intention = 'flee';
+    recordThreatMemory(c.brain, awayFrom.x, awayFrom.y, 0.72);
+    const evadeFocus: WildlifeFocus = { x: awayFrom.x, y: awayFrom.y, sitting: false, chillFactor: 0 };
     if (c.species === 'rabbit') {
-      const target = this.pickWalkableTarget(c, 75, 135, this.coverAnchors, awayFrom);
+      const target = this.pickSteeredMeadowTarget(c, 'flee', 75, 140, this.coverAnchors, evadeFocus);
       if (!target) return false;
       c.hopsRemaining = this.rng.int(1, 2);
       c.fleeCooldown = 1.6;
@@ -504,13 +557,13 @@ export class MeadowAnimalSystem {
       this.callbacks.onFoliageRustleSound?.(c.x, c.y);
       this.callbacks.onDustPuff?.(c.x, c.y, 4);
     } else if (c.species === 'songbird') {
-      const target = this.pickWalkableTarget(c, 120, 210, this.forageAnchors, awayFrom);
+      const target = this.pickSteeredMeadowTarget(c, 'flee', 120, 210, this.forageAnchors, evadeFocus);
       if (!target) return false;
       c.fleeCooldown = 2.2;
       c.followDelay = -1;
       this.startBirdMove(c, target, true, daylightFactor);
     } else {
-      const target = this.pickWalkableTarget(c, 60, 120, this.coverAnchors, awayFrom);
+      const target = this.pickSteeredMeadowTarget(c, 'flee', 65, 125, this.coverAnchors, evadeFocus);
       if (!target) return false;
       c.fleeCooldown = 1.4;
       c.followDelay = -1;
@@ -520,7 +573,7 @@ export class MeadowAnimalSystem {
     }
 
     if (emitCascade) {
-      triggerStartleCascade(c, this.critters, 125, this.rng, (nearby, delay, isCompanion) => {
+      propagateBrainStartle(c, this.critters, 125, this.rng, (nearby, delay, isCompanion) => {
         if (nearby.followDelay >= 0) return;
         if (isCompanion || nearby.species === 'songbird' || this.rng.chance(0.55)) {
           nearby.followDelay = delay;
@@ -538,17 +591,21 @@ export class MeadowAnimalSystem {
     const rSq = radius * radius;
     const panicSq = (radius * 0.45) * (radius * 0.45);
     for (const c of this.critters) {
-      if (c.alpha < 0.15 || c.fleeCooldown > 0) continue;
+      if (c.alpha < 0.15) continue;
       const dx = c.x - wx;
       const dy = c.y - wy;
       const dSq = dx * dx + dy * dy;
       if (dSq > rSq) continue;
+      const d = Math.sqrt(dSq);
+      injectBrainDisturbance(c.brain, wx, wy, clamp(1 - d / Math.max(1, radius), 0.25, 0.95));
+      if (c.fleeCooldown > 0) continue;
       if (dSq < panicSq && c.hopZ <= 0.1 && this.rng.chance(0.7)) {
         this.fleeCritter(c, { x: wx, y: wy }, daylightFactor, false);
       } else if (c.species === 'songbird' && this.rng.chance(0.65)) {
         c.followDelay = this.rng.range(0.08, 0.22);
-      } else if (this.rng.chance(0.55)) {
+      } else if (this.rng.chance(0.65)) {
         c.facingLeft = wx < c.x;
+        c.stateTimer = Math.min(c.stateTimer, 0.45);
       }
     }
   }
@@ -618,16 +675,12 @@ export class MeadowAnimalSystem {
       c.sprite.visible = true;
       c.shadow.visible = true;
 
-      if (stepWindReaction(c, dt, time, this.rng) && c.fleeCooldown <= 0) {
-        c.facingLeft = !c.facingLeft;
-      }
-
       if (c.species === 'rabbit') {
-        this.updateRabbit(c, dt, focus, daylight);
+        this.updateRabbit(c, dt, focus, daylight, time);
       } else if (c.species === 'songbird') {
-        this.updateSongbird(c, dt, focus, daylight);
+        this.updateSongbird(c, dt, focus, daylight, time);
       } else {
-        this.updateMouse(c, dt, focus, daylight);
+        this.updateMouse(c, dt, focus, daylight, time);
       }
 
       this.syncTransform(c);
@@ -684,15 +737,35 @@ export class MeadowAnimalSystem {
     r: RabbitCritter,
     dt: number,
     focus: WildlifeFocus,
-    daylightFactor: number
+    daylightFactor: number,
+    time: number
   ): void {
-    const playerDist = Math.hypot(r.x - focus.x, r.y - focus.y);
-    const calmSitting = focus.sitting && focus.chillFactor > 0.72;
-    const fleeRadius =
-      (calmSitting ? 34 : focus.sitting ? 60 : 105) *
-      clamp(1 + (1 - r.sizeScale) * 0.24, 0.92, 1.12);
+    const isMoving = r.state === 'hop';
+    const isForaging = r.state === 'nibble';
+    const isResting = r.state === 'idle' || r.sheltered;
+    const perc = updateCritterBrainAndWind(
+      r,
+      dt,
+      time,
+      this.rng,
+      focus,
+      isMoving,
+      isResting,
+      isForaging,
+      this.critters
+    );
+    if (perc.gustAlert && r.fleeCooldown <= 0 && !isMoving) {
+      r.facingLeft = !r.facingLeft;
+    }
 
-    if (playerDist < fleeRadius && r.fleeCooldown <= 0 && r.state !== 'hop') {
+    const calmSitting = focus.sitting && focus.chillFactor > 0.72;
+    const nearThreat = isNearThreatMemory(r);
+    const threatClose = perc.playerDist < perc.effectiveAlertRadius || nearThreat;
+    const immediatePanic =
+      perc.playerDist < perc.effectiveFleeRadius * 0.72 ||
+      (r.brain.drives.fear >= 0.72 && threatClose);
+
+    if (immediatePanic && r.fleeCooldown <= 0 && r.state !== 'hop') {
       if (this.fleeCritter(r, focus, daylightFactor, true)) return;
     }
 
@@ -717,7 +790,7 @@ export class MeadowAnimalSystem {
         }
         if (r.hopsRemaining > 0) {
           r.hopsRemaining--;
-          const next = this.pickWalkableTarget(r, 55, 115, this.coverAnchors, focus);
+          const next = this.pickSteeredMeadowTarget(r, 'flee', 55, 115, this.coverAnchors, focus);
           if (next) {
             this.startRabbitHop(r, next, true);
             return;
@@ -742,39 +815,83 @@ export class MeadowAnimalSystem {
       stepIdleLook(r, dt, this.rng, 1.8, 4.2);
     }
 
+    // Two-stage vigilance: freeze and look at approaching threat before bolting
     if (
-      calmSitting &&
-      playerDist > 74 &&
-      playerDist < 245 &&
-      r.curiousCooldown <= 0 &&
+      r.brain.drives.fear >= 0.34 &&
+      r.brain.intention !== 'alert' &&
       r.fleeCooldown <= 0 &&
       r.state !== 'land'
     ) {
-      r.curiousCooldown = this.rng.range(2.4, 4.8);
-      if (this.rng.chance(0.55)) {
-        const target = this.pickWalkableTarget(r, 32, 82, this.forageAnchors, {
-          toward: focus,
-          idealApproachDist: 66,
-        });
-        if (target) {
-          r.hopsRemaining = 0;
-          this.startRabbitHop(r, target, false);
-          return;
-        }
-      }
+      r.brain.intention = 'alert';
+      r.facingLeft = focus.x < r.x;
+      r.state = 'idle';
+      r.stateTimer = this.rng.range(0.45, 0.9);
+      r.sprite.texture = this.frames.rabbit.idle;
+      return;
     }
 
     r.stateTimer -= dt;
     if (r.stateTimer <= 0) {
       if (r.state === 'land') {
         r.state = 'idle';
-        r.stateTimer = this.rng.range(1.3, 3.0);
+        r.stateTimer = this.rng.range(0.8, 2.1);
         r.sprite.texture = this.frames.rabbit.idle;
-        if (calmSitting && playerDist < 120) {
+        if (calmSitting && perc.playerDist < 120) {
           r.facingLeft = focus.x < r.x;
         }
-      } else if (this.rng.chance(0.32)) {
-        const peer = tryPeerInteraction(r, this.critters, this.rng, 82);
+        return;
+      }
+
+      const intention = selectUtilityIntention(
+        r.brain,
+        {
+          hasForageSpot: this.forageAnchors.length > 0,
+          hasCoverSpot: this.coverAnchors.length > 0,
+          hasBaskSpot: false,
+          hasPeerNearby: perc.nearestPeerDist < 85,
+          hasMentor: Boolean(r.mentor),
+          mentorDist: r.mentor ? Math.hypot(r.x - r.mentor.x, r.y - r.mentor.y) : 0,
+          playerDist: perc.playerDist,
+          calmSitting,
+          daylightFactor,
+          sheltered: r.sheltered,
+          perchZ: r.perchZ,
+          nearThreat,
+        },
+        this.rng
+      );
+
+      if (intention === 'flee' && r.fleeCooldown <= 0) {
+        if (this.fleeCritter(r, focus, daylightFactor, true)) return;
+      }
+
+      if (intention === 'alert') {
+        r.facingLeft = focus.x < r.x;
+        r.state = 'idle';
+        r.stateTimer = this.rng.range(0.7, 1.4);
+        r.sprite.texture = this.frames.rabbit.idle;
+        return;
+      }
+
+      if (intention === 'curious') {
+        const target = this.pickSteeredMeadowTarget(
+          r,
+          'curious',
+          30,
+          80,
+          this.forageAnchors,
+          focus,
+          r.brain.temperament.calmApproachDist
+        );
+        if (target) {
+          r.hopsRemaining = 0;
+          this.startRabbitHop(r, target, false);
+          return;
+        }
+      }
+
+      if (intention === 'social') {
+        const peer = tryPeerInteraction(r, this.critters, this.rng, 85);
         if (peer) {
           r.state = 'nibble';
           r.stateTimer = this.rng.range(1.2, 2.0);
@@ -787,22 +904,40 @@ export class MeadowAnimalSystem {
           return;
         }
       }
-      if (r.stateTimer <= 0) {
-        if (r.state === 'idle' && this.rng.chance(0.45)) {
-          r.state = 'nibble';
-          r.stateTimer = this.rng.range(1.5, 3.2);
-          r.sprite.texture = this.frames.rabbit.nibble;
-        } else {
-          const target = this.pickWalkableTarget(r, 45, 120, this.forageAnchors);
-          if (target) {
-            r.hopsRemaining = this.rng.chance(0.35) ? 1 : 0;
-            this.startRabbitHop(r, target, false);
-          } else {
-            r.state = 'idle';
-            r.stateTimer = this.rng.range(1.2, 2.5);
-            r.sprite.texture = this.frames.rabbit.idle;
+
+      if (intention === 'forage') {
+        const nearFlower = findNearestAnchor(r.x, r.y, this.forageAnchors, 48);
+        if (nearFlower || r.state !== 'nibble') {
+          if (nearFlower || this.rng.chance(0.55)) {
+            r.state = 'nibble';
+            r.stateTimer = this.rng.range(1.5, 3.0);
+            r.sprite.texture = this.frames.rabbit.nibble;
+            return;
           }
         }
+        const forageTarget = this.pickSteeredMeadowTarget(r, 'forage', 40, 110, this.forageAnchors);
+        if (forageTarget) {
+          r.hopsRemaining = 0;
+          this.startRabbitHop(r, forageTarget, false);
+          return;
+        }
+      }
+
+      if (intention === 'rest') {
+        r.state = 'idle';
+        r.stateTimer = this.rng.range(1.4, 2.8);
+        r.sprite.texture = this.frames.rabbit.idle;
+        return;
+      }
+
+      const target = this.pickSteeredMeadowTarget(r, intention, 42, 120, this.forageAnchors, focus);
+      if (target) {
+        r.hopsRemaining = this.rng.chance(0.32) ? 1 : 0;
+        this.startRabbitHop(r, target, false);
+      } else {
+        r.state = 'idle';
+        r.stateTimer = this.rng.range(1.2, 2.4);
+        r.sprite.texture = this.frames.rabbit.idle;
       }
     }
   }
@@ -811,15 +946,35 @@ export class MeadowAnimalSystem {
     b: SongbirdCritter,
     dt: number,
     focus: WildlifeFocus,
-    daylightFactor: number
+    daylightFactor: number,
+    time: number
   ): void {
-    const playerDist = Math.hypot(b.x - focus.x, b.y - focus.y);
-    const calmSitting = focus.sitting && focus.chillFactor > 0.72;
-    const fleeRadius =
-      (calmSitting ? 30 : focus.sitting ? 52 : 90) *
-      clamp(1 + (1 - b.sizeScale) * 0.22, 0.92, 1.12);
+    const isMoving = b.state === 'hop' || b.state === 'flutter';
+    const isForaging = b.state === 'peck';
+    const isResting = b.state === 'idle' || b.sheltered;
+    const perc = updateCritterBrainAndWind(
+      b,
+      dt,
+      time,
+      this.rng,
+      focus,
+      isMoving,
+      isResting,
+      isForaging,
+      this.critters
+    );
+    if (perc.gustAlert && b.fleeCooldown <= 0 && !isMoving) {
+      b.facingLeft = !b.facingLeft;
+    }
 
-    if (playerDist < fleeRadius && b.fleeCooldown <= 0 && b.state !== 'flutter') {
+    const calmSitting = focus.sitting && focus.chillFactor > 0.72;
+    const nearThreat = isNearThreatMemory(b);
+    const threatClose = perc.playerDist < perc.effectiveAlertRadius || nearThreat;
+    const immediatePanic =
+      perc.playerDist < perc.effectiveFleeRadius * 0.74 ||
+      (b.brain.drives.fear >= 0.72 && threatClose);
+
+    if (immediatePanic && b.fleeCooldown <= 0 && b.state !== 'flutter') {
       if (this.fleeCritter(b, focus, daylightFactor, true)) return;
     }
 
@@ -837,9 +992,9 @@ export class MeadowAnimalSystem {
           this.callbacks.onRustleFoliage?.(b.x, b.y, 0.22 * Math.pow(b.sizeScale, 0.9), true);
         }
         b.state = 'idle';
-        b.stateTimer = b.perchZ > 2 ? this.rng.range(1.6, 3.4) : this.rng.range(0.8, 2.0);
+        b.stateTimer = b.perchZ > 2 ? this.rng.range(1.6, 3.4) : this.rng.range(0.7, 1.8);
         b.sprite.texture = this.frames.songbird.idle;
-        if (calmSitting && playerDist < 110) {
+        if (calmSitting && perc.playerDist < 110) {
           b.facingLeft = focus.x < b.x;
         }
       } else {
@@ -861,28 +1016,68 @@ export class MeadowAnimalSystem {
     }
 
     if (
-      calmSitting &&
-      playerDist > 64 &&
-      playerDist < 230 &&
-      b.curiousCooldown <= 0 &&
+      b.brain.drives.fear >= 0.34 &&
+      b.brain.intention !== 'alert' &&
       b.fleeCooldown <= 0
     ) {
-      b.curiousCooldown = this.rng.range(2.2, 4.4);
-      if (this.rng.chance(0.55)) {
-        const target = this.pickWalkableTarget(b, 26, 65, this.forageAnchors, {
-          toward: focus,
-          idealApproachDist: 56,
-        });
+      b.brain.intention = 'alert';
+      b.facingLeft = focus.x < b.x;
+      b.state = 'idle';
+      b.stateTimer = this.rng.range(0.45, 0.85);
+      b.sprite.texture = this.frames.songbird.idle;
+      return;
+    }
+
+    b.stateTimer -= dt;
+    if (b.stateTimer <= 0) {
+      const intention = selectUtilityIntention(
+        b.brain,
+        {
+          hasForageSpot: this.forageAnchors.length > 0,
+          hasCoverSpot: this.coverAnchors.length > 0,
+          hasBaskSpot: this.perchAnchors.length > 0,
+          hasPeerNearby: perc.nearestPeerDist < 78,
+          hasMentor: Boolean(b.mentor),
+          mentorDist: b.mentor ? Math.hypot(b.x - b.mentor.x, b.y - b.mentor.y) : 0,
+          playerDist: perc.playerDist,
+          calmSitting,
+          daylightFactor,
+          sheltered: b.sheltered,
+          perchZ: b.perchZ,
+          nearThreat,
+        },
+        this.rng
+      );
+
+      if (intention === 'flee' && b.fleeCooldown <= 0) {
+        if (this.fleeCritter(b, focus, daylightFactor, true)) return;
+      }
+
+      if (intention === 'alert') {
+        b.facingLeft = focus.x < b.x;
+        b.state = 'idle';
+        b.stateTimer = this.rng.range(0.7, 1.3);
+        b.sprite.texture = this.frames.songbird.idle;
+        return;
+      }
+
+      if (intention === 'curious') {
+        const target = this.pickSteeredMeadowTarget(
+          b,
+          'curious',
+          26,
+          65,
+          this.forageAnchors,
+          focus,
+          b.brain.temperament.calmApproachDist
+        );
         if (target) {
           this.startBirdMove(b, target, false, daylightFactor);
           return;
         }
       }
-    }
 
-    b.stateTimer -= dt;
-    if (b.stateTimer <= 0) {
-      if (b.perchZ <= 0.1 && this.rng.chance(0.32)) {
+      if (intention === 'social' && b.perchZ <= 0.1) {
         const peer = tryPeerInteraction(b, this.critters, this.rng, 75);
         if (peer) {
           b.state = 'peck';
@@ -891,29 +1086,32 @@ export class MeadowAnimalSystem {
           return;
         }
       }
-      const roll = this.rng.range(0, 1);
-      if (b.state !== 'peck' && b.perchZ <= 0.1 && roll < 0.45) {
-        b.state = 'peck';
-        b.stateTimer = this.rng.range(0.8, 1.8);
-        b.sprite.texture = this.frames.songbird.peck;
-      } else if (b.perchZ <= 0.1 && this.perchAnchors.length > 0 && roll < 0.62) {
+
+      if (intention === 'rest' && b.perchZ <= 0.1 && this.perchAnchors.length > 0) {
         const perch = findNearestAnchor(b.x, b.y, this.perchAnchors, 145);
         if (perch && Math.hypot(perch.x - b.x, perch.y - b.y) > 22) {
           this.startBirdMove(b, perch, false, daylightFactor, perch);
           return;
         }
-        b.state = 'idle';
-        b.stateTimer = this.rng.range(0.9, 1.8);
-        b.sprite.texture = this.frames.songbird.idle;
-      } else if (roll < 0.88) {
-        const target = this.pickWalkableTarget(b, 28, 65, this.forageAnchors);
-        if (target) {
-          this.startBirdMove(b, target, false, daylightFactor);
-        } else {
-          b.state = 'idle';
-          b.stateTimer = this.rng.range(0.9, 1.8);
-          b.sprite.texture = this.frames.songbird.idle;
+      }
+
+      if (intention === 'forage' && b.perchZ <= 0.1) {
+        if (b.state !== 'peck' && this.rng.chance(0.6)) {
+          b.state = 'peck';
+          b.stateTimer = this.rng.range(0.8, 1.8);
+          b.sprite.texture = this.frames.songbird.peck;
+          return;
         }
+        const flowerTarget = this.pickSteeredMeadowTarget(b, 'forage', 26, 65, this.forageAnchors);
+        if (flowerTarget) {
+          this.startBirdMove(b, flowerTarget, false, daylightFactor);
+          return;
+        }
+      }
+
+      const target = this.pickSteeredMeadowTarget(b, intention, 28, 65, this.forageAnchors, focus);
+      if (target && intention !== 'rest') {
+        this.startBirdMove(b, target, false, daylightFactor);
       } else {
         b.state = 'idle';
         b.stateTimer = this.rng.range(1.0, 2.2);
@@ -926,35 +1124,76 @@ export class MeadowAnimalSystem {
     m: MouseCritter,
     dt: number,
     focus: WildlifeFocus,
-    daylightFactor: number
+    daylightFactor: number,
+    time: number
   ): void {
-    const playerDist = Math.hypot(m.x - focus.x, m.y - focus.y);
-    const calmSitting = focus.sitting && focus.chillFactor > 0.72;
-    const fleeRadius =
-      (calmSitting ? 28 : focus.sitting ? 48 : 85) *
-      clamp(1 + (1 - m.sizeScale) * 0.22, 0.92, 1.12);
+    const isMoving = m.state === 'scurry';
+    const isForaging = m.state === 'sniff';
+    const isResting = m.state === 'idle';
+    const perc = updateCritterBrainAndWind(
+      m,
+      dt,
+      time,
+      this.rng,
+      focus,
+      isMoving,
+      isResting,
+      isForaging,
+      this.critters
+    );
+    if (perc.gustAlert && m.fleeCooldown <= 0 && !isMoving) {
+      m.facingLeft = !m.facingLeft;
+    }
 
-    if (playerDist < fleeRadius && m.fleeCooldown <= 0 && m.state !== 'scurry') {
+    const calmSitting = focus.sitting && focus.chillFactor > 0.72;
+    const nearThreat = isNearThreatMemory(m);
+    const threatClose = perc.playerDist < perc.effectiveAlertRadius || nearThreat;
+    const immediatePanic =
+      perc.playerDist < perc.effectiveFleeRadius * 0.74 ||
+      (m.brain.drives.fear >= 0.72 && threatClose);
+
+    if (immediatePanic && m.fleeCooldown <= 0 && m.state !== 'scurry') {
       if (this.fleeCritter(m, focus, daylightFactor, true)) return;
     }
 
     if (m.state === 'scurry') {
       m.u += dt / m.moveDuration;
-      m.scurryPhase += dt * 13 * m.cadenceScale;
+      const moveSpeed = (m.briskMove ? 165 : 115) * m.speedScale;
+      const isFlee = m.briskMove || m.brain.intention === 'flee';
+      const step = stepSteeringLocomotion(m, dt, this.world, this.rng, {
+        maxSpeed: moveSpeed,
+        seekTarget: m.brain.steerTarget,
+        seekWeight: isFlee ? 1.1 : 1.45,
+        arriveRadius: 16,
+        evadeFocus:
+          m.brain.drives.fear > 0.25 || isFlee
+            ? { x: focus.x, y: focus.y, vx: focus.vx ?? 0, vy: focus.vy ?? 0 }
+            : null,
+        evadeRadius: perc.effectiveFleeRadius * 1.25,
+        evadeWeight: isFlee ? 2.4 : 1.4,
+        wanderWeight: isFlee ? 0.25 : 0.45,
+        separationRadius: 30,
+        separationWeight: 1.3,
+        cohesionWeight: isFlee ? 0.35 : 0.9,
+        homeWeight: isFlee ? 0 : 0.6,
+        neighbors: this.critters,
+        isValidPos: (x, y) => isLandWithinMargin(this.world, x, y, 50) && biomeWeightsAt(x, y).meadow >= 0.35,
+      });
+      syncFacingFromVelocity(m, 6);
+      const actualSpeed = Math.hypot(m.vx, m.vy);
+      m.scurryPhase += dt * clamp(actualSpeed / 9.2, 6, 17) * m.cadenceScale;
       if (m.rustleCooldown <= 0) {
         m.rustleCooldown = 0.26;
         this.callbacks.onRustleFoliage?.(m.x, m.y, 0.18 * Math.pow(m.sizeScale, 0.9), true);
       }
-      if (m.u >= 1) {
-        m.x = m.tx;
-        m.y = m.ty;
+      if (step.arrived || step.stalled || m.u >= 1) {
+        m.vx = 0;
+        m.vy = 0;
+        m.brain.steerTarget = null;
         m.state = 'sniff';
         m.stateTimer = this.rng.range(0.8, 1.6);
         m.sprite.texture = this.frames.mouse.sniff;
       } else {
-        const t = m.u;
-        m.x = m.sx + (m.tx - m.sx) * t;
-        m.y = m.sy + (m.ty - m.sy) * t;
         m.sprite.texture =
           Math.floor(m.scurryPhase) % 2 === 0
             ? this.frames.mouse['scurry-1']
@@ -967,28 +1206,69 @@ export class MeadowAnimalSystem {
     stepIdleLook(m, dt, this.rng, 1.4, 3.2);
 
     if (
-      calmSitting &&
-      playerDist > 68 &&
-      playerDist < 210 &&
-      m.curiousCooldown <= 0 &&
+      m.brain.drives.fear >= 0.36 &&
+      m.brain.intention !== 'alert' &&
       m.fleeCooldown <= 0
     ) {
-      m.curiousCooldown = this.rng.range(2.6, 5.0);
-      if (this.rng.chance(0.45)) {
-        const target = this.pickWalkableTarget(m, 34, 78, this.coverAnchors, {
-          toward: focus,
-          idealApproachDist: 66,
-        });
+      m.brain.intention = 'alert';
+      m.facingLeft = focus.x < m.x;
+      m.state = 'sniff';
+      m.stateTimer = this.rng.range(0.45, 0.85);
+      m.sprite.texture = this.frames.mouse.sniff;
+      return;
+    }
+
+    m.stateTimer -= dt;
+    if (m.stateTimer <= 0) {
+      const localCover = queryLocalAnchors(m.x, m.y, this.coverAnchors, 210);
+      const intention = selectUtilityIntention(
+        m.brain,
+        {
+          hasForageSpot: localCover.length > 0 || this.coverAnchors.length > 0,
+          hasCoverSpot: this.coverAnchors.length > 0,
+          hasBaskSpot: false,
+          hasPeerNearby: perc.nearestPeerDist < 75,
+          hasMentor: Boolean(m.mentor),
+          mentorDist: m.mentor ? Math.hypot(m.x - m.mentor.x, m.y - m.mentor.y) : 0,
+          playerDist: perc.playerDist,
+          calmSitting,
+          daylightFactor,
+          sheltered: m.sheltered,
+          perchZ: m.perchZ,
+          nearThreat,
+        },
+        this.rng
+      );
+
+      if (intention === 'flee' && m.fleeCooldown <= 0) {
+        if (this.fleeCritter(m, focus, daylightFactor, true)) return;
+      }
+
+      if (intention === 'alert') {
+        m.facingLeft = focus.x < m.x;
+        m.state = 'sniff';
+        m.stateTimer = this.rng.range(0.65, 1.2);
+        m.sprite.texture = this.frames.mouse.sniff;
+        return;
+      }
+
+      if (intention === 'curious') {
+        const target = this.pickSteeredMeadowTarget(
+          m,
+          'curious',
+          32,
+          76,
+          this.coverAnchors,
+          focus,
+          m.brain.temperament.calmApproachDist
+        );
         if (target) {
           this.startMouseScurry(m, target, false);
           return;
         }
       }
-    }
 
-    m.stateTimer -= dt;
-    if (m.stateTimer <= 0) {
-      if (this.rng.chance(0.3)) {
+      if (intention === 'social') {
         const peer = tryPeerInteraction(m, this.critters, this.rng, 72);
         if (peer) {
           m.state = 'sniff';
@@ -1002,19 +1282,28 @@ export class MeadowAnimalSystem {
           return;
         }
       }
-      if (m.state === 'idle' && this.rng.chance(0.42)) {
+
+      if (intention === 'forage' && m.state === 'idle') {
         m.state = 'sniff';
-        m.stateTimer = this.rng.range(0.9, 1.9);
+        m.stateTimer = this.rng.range(0.9, 1.8);
         m.sprite.texture = this.frames.mouse.sniff;
+        return;
+      }
+
+      if (intention === 'rest') {
+        m.state = 'idle';
+        m.stateTimer = this.rng.range(1.0, 2.2);
+        m.sprite.texture = this.frames.mouse.idle;
+        return;
+      }
+
+      const target = this.pickSteeredMeadowTarget(m, intention, 45, 110, this.coverAnchors, focus);
+      if (target) {
+        this.startMouseScurry(m, target, false);
       } else {
-        const target = this.pickWalkableTarget(m, 45, 110, this.coverAnchors);
-        if (target) {
-          this.startMouseScurry(m, target, false);
-        } else {
-          m.state = 'idle';
-          m.stateTimer = this.rng.range(1.0, 2.2);
-          m.sprite.texture = this.frames.mouse.idle;
-        }
+        m.state = 'idle';
+        m.stateTimer = this.rng.range(1.0, 2.2);
+        m.sprite.texture = this.frames.mouse.idle;
       }
     }
   }
@@ -1061,5 +1350,9 @@ export class MeadowAnimalSystem {
         mouse: collectRoundedSizes(mouseList),
       },
     };
+  }
+
+  getAiSummary() {
+    return summarizeCritterBrains(this.critters);
   }
 }
